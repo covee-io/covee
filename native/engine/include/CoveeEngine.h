@@ -22,16 +22,32 @@ enum {
     COVEE_INVALID_ARGUMENT = -4
 };
 
-/* config: {controlURL, hostname, authKey?, acceptRoutes?, caPEM?,
- *          requireNetworkAck?, tunnelInterfaceName?}. HTTPS required; HTTP
- * allowed for loopback only. Apple providers must supply the real interface
- * from NEPacketTunnelProvider.virtualInterface.name (macOS15/iOS18+); this
- * preserves forwarded DNS socket binding. The synthetic default is for tests.
+/* config, for a device on several networks at the same time:
+ *   {networks: [{controlURL, hostname, authKey?, acceptRoutes?, caPEM?}, ...],
+ *    requireNetworkAck?, tunnelInterfaceName?}
+ * with at least one network and at most 8 (2 on iPhone), each controller
+ * once. The first listed network gives the tunnel its addresses. Networks
+ * can be added and removed while the handle runs (covee_connect,
+ * covee_disconnect).
+ * config, for one network, as before networks could be listed:
+ *   {controlURL, hostname, authKey?, acceptRoutes?, caPEM?,
+ *    requireNetworkAck?, tunnelInterfaceName?}
+ * The two keep saved sign-ins differently: a config that lists networks
+ * keeps each network's in its own part of the state, which starts as a copy
+ * of what the other kind saved, so no network asks to sign in again; the
+ * other kind's entries are left as they are.
+ * HTTPS required; HTTP allowed for loopback only. Apple providers must supply
+ * the real interface from NEPacketTunnelProvider.virtualInterface.name
+ * (macOS15/iOS18+); this preserves forwarded DNS socket binding. The
+ * synthetic default is for tests.
  * state_json is an existing state map, or "{}" on first use.
  * Returns a positive handle or 0. last_error(0,...) describes create failure.
  * The engine does not modify host routes, DNS, or install a VPN itself. */
 int64_t covee_create(const char *config_json, const char *state_json,
                          covee_persist_callback persist, void *context);
+/* Starts every listed network at once. Fails when none could start, with the
+ * first network's reason in last_error; a network that could not start while
+ * another did shows its reason in its status and tries again every 30 s. */
 int covee_start(int64_t handle);
 
 /* Raw IPv4/IPv6 packets, without a utun address-family header. write_packet
@@ -50,6 +66,21 @@ int covee_read_packet(int64_t handle, uint8_t *packet, int capacity);
  *   magicDNSSuffix?,exitNodeID,exitNodeAllowLANAccess}}, each peer
  *   {id,name,ips,online,exitNodeOption,exitNode,routes}
  * {"type":"error","error":"...","code"?:"persistence"}.
+ * A handle whose config lists networks reports each of them in
+ *   status.connections: [{controlURL, standIns?, ...the status fields}]
+ * and, in an error event about one network, "network":"<controlURL>".
+ * Around the connections, the status is that of the whole tunnel: with one
+ * network that network's; with several, backendState is Running when any
+ * network runs (else NeedsLogin when one waits for a sign-in), authURL is
+ * the first sign-in address waiting, ips are the tunnel's own addresses,
+ * and peers is empty.
+ * The network settings are those all networks need together. Two networks
+ * may use the same address for different devices: the device of the network
+ * listed later is then reached under a stand-in address, which only this
+ * device uses (100.113.0.0 to 100.127.255.255, fd7a:115c:a1e1:: to
+ * fd7a:115c:a1ef::). Its peer has the stand-in in ips and its own addresses
+ * in networkIPs, its connection has standIns true, and the network's name
+ * service answers with the stand-in.
  * Secrets are never included. Persistence failure supersedes queued events,
  * remains readable once after stop (including short-buffer retries), then
  * returns CLOSED. The handle cannot resume after this failure. */
@@ -60,8 +91,13 @@ int covee_next_event(int64_t handle, char *json, int capacity);
  * Network callback waits at most 15 seconds for this acknowledgement. */
 int covee_ack_network(int64_t handle, uint64_t generation, const char *error);
 
-/* request: {"id":"<peer id from status, or empty for no exit node>",
- * "allowLAN":bool}. A non-empty id must be a peer whose exitNodeOption is
+/* The three requests below are for one network. A handle with several
+ * names it: "network":"<controlURL>" beside the fields given here; a handle
+ * with one may leave it out.
+ *
+ * request: {"id":"<peer id from status, or empty for no exit node>",
+ * "allowLAN":bool}. Choosing an exit node ends the use of another network's:
+ * a device has one way out. A non-empty id must be a peer whose exitNodeOption is
  * true. Returns 0 on success, INVALID_ARGUMENT for a bad handle or buffer,
  * CLOSED after stop, or ERROR with a NUL-terminated, user-presentable reason
  * in message (capacity 1..4096). A refusal never stops the engine. The call
@@ -79,6 +115,17 @@ int covee_set_offer_exit_node(int64_t handle, const char *request_json, char *me
  * network gateway's destinations and local networks, or stops using them
  * (status acceptRoutes). Returns as covee_set_exit_node does. */
 int covee_set_accept_routes(int64_t handle, const char *request_json, char *message, int capacity);
+
+/* For a handle whose config lists networks, once started.
+ * connect request: {controlURL, hostname, authKey?, acceptRoutes?, caPEM?}.
+ * Adds the network and returns once its engine runs; the network may still
+ * be signing in (see its status). A network that cannot start is not added.
+ * disconnect request: {"controlURL":"..."}. Takes the network out and leaves
+ * the others connected; takes about a second. The tunnel keeps its addresses
+ * when the network that gave them leaves.
+ * Both return as covee_set_exit_node does. */
+int covee_connect(int64_t handle, const char *request_json, char *message, int capacity);
+int covee_disconnect(int64_t handle, const char *request_json, char *message, int capacity);
 
 /* stop unblocks reads and cancels network work. A stopped handle cannot restart.
  * destroy also releases handle/state; no callbacks run after it returns.

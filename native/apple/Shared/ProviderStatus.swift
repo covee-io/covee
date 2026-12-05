@@ -16,6 +16,10 @@ struct PeerStatus: Codable, Equatable, Identifiable {
     /// SSH host keys a peer running Tailscale SSH publishes, in OpenSSH form.
     /// Such a peer lets network members in without a key or password.
     var sshHostKeys: [String]? = nil
+    /// The peer's addresses in its own network, when this device reaches it
+    /// under others (ips): another network this device is connected to uses
+    /// the same addresses for one of its devices.
+    var networkIPs: [String]? = nil
 
     /// "iphone.mesh.example.com." -> "iphone"
     var displayName: String { name.split(separator: ".").first.map(String.init) ?? name }
@@ -33,6 +37,81 @@ struct ConnectionEvent: Codable, Equatable, Identifiable {
 
     var id: String { at + " " + text }
     var date: Date? { try? Date(at, strategy: .iso8601) }
+}
+
+/// One of the networks this device is connected to, with its status. A device
+/// can be connected to several at the same time.
+struct NetworkConnection: Codable, Equatable, Identifiable {
+    /// The network's coordinator.
+    let controlURL: String
+    let status: ProviderStatus
+    /// This device reaches some of the network's devices under stand-in
+    /// addresses (PeerStatus.networkIPs has their own).
+    var standIns: Bool? = nil
+
+    var id: String { controlURL }
+    /// The coordinator's host name, such as control.example.com.
+    var host: String { URLComponents(string: controlURL)?.host ?? controlURL }
+
+    init(controlURL: String, status: ProviderStatus, standIns: Bool? = nil) {
+        self.controlURL = controlURL
+        self.status = status
+        self.standIns = standIns
+    }
+
+    // The extension reports a network's status and its coordinator in one object.
+    private enum CodingKeys: String, CodingKey { case controlURL, standIns }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        controlURL = try values.decode(String.self, forKey: .controlURL)
+        standIns = try values.decodeIfPresent(Bool.self, forKey: .standIns)
+        status = try ProviderStatus(from: decoder)
+    }
+    func encode(to encoder: Encoder) throws {
+        try status.encode(to: encoder)
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(controlURL, forKey: .controlURL)
+        try values.encodeIfPresent(standIns, forKey: .standIns)
+    }
+}
+
+/// A device that can be this device's exit node, and the network it is in.
+struct ExitNodeChoice: Equatable, Identifiable {
+    let network: String
+    let peer: PeerStatus
+    /// The device's name, with its network's when several are connected.
+    let label: String
+
+    var id: String { Self.id(network: network, peer: peer.id) }
+    /// Two networks number their devices alike, so a device is its network and its ID.
+    static func id(network: String, peer: String) -> String { network + " " + peer }
+}
+
+extension Array where Element == NetworkConnection {
+    /// The networks that are connected, not those still starting or signing in.
+    var running: [NetworkConnection] { filter { $0.status.engineRunning } }
+
+    /// The network whose exit node this device uses, with the node's ID. A
+    /// device has one way out to the internet, whichever network offers it.
+    var exitNodeInUse: (network: NetworkConnection, id: String)? {
+        for connection in self {
+            if let id = connection.status.currentExitNodeID { return (connection, id) }
+        }
+        return nil
+    }
+
+    /// Devices to offer as exit node across the networks, each network's by name.
+    var exitNodeChoices: [ExitNodeChoice] {
+        flatMap { connection in
+            connection.status.exitNodeChoices.map { peer in
+                ExitNodeChoice(network: connection.controlURL, peer: peer,
+                               label: count > 1 ? "\(peer.displayName) · \(connection.host)" : peer.displayName)
+            }
+        }
+    }
+
+    /// This device offers itself as an exit node to one of the networks.
+    var offeringExitNode: Bool { contains { $0.status.isOfferingExitNode } }
 }
 
 struct ProviderStatus: Codable, Equatable {
@@ -57,6 +136,11 @@ struct ProviderStatus: Codable, Equatable {
     var memoryMB: Int? = nil
     /// The coordinators this device has a saved sign-in for.
     var networks: [KnownNetwork]? = nil
+    /// Each network the extension is connected to, in the order it lists
+    /// them. The fields above are then those of the whole connection: with
+    /// one network that network's, with several a summary without devices.
+    /// An extension from before it connected to several reports none.
+    var connections: [NetworkConnection]? = nil
 
     static let empty = ProviderStatus(backendState: "Stopped", ips: [], peers: [], authURL: nil, error: nil)
 
@@ -70,6 +154,15 @@ struct ProviderStatus: Codable, Equatable {
         guard peers.contains(where: { $0.name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == host }) else { return nil }
         return URL(string: "https://" + host + "/")
     }
+    /// Each network's status: as reported, or this status as the one network
+    /// (at controlURL) of an extension that reports none.
+    func links(to controlURL: String?) -> [NetworkConnection] {
+        if let connections { return connections }
+        guard let controlURL, self != .empty else { return [] }
+        return [NetworkConnection(controlURL: controlURL, status: self)]
+    }
+    /// Others can route through this device in one of its networks.
+    var servesAsExitNode: Bool { (connections?.map(\.status) ?? [self]).contains { $0.isServingAsExitNode } }
     var currentExitNodeID: String? { exitNodeID.flatMap { $0.isEmpty ? nil : $0 } }
     /// Peers to offer as exit node, by name: those offering one, and the
     /// current choice even if it no longer does.
@@ -81,14 +174,17 @@ struct ProviderStatus: Codable, Equatable {
     /// Others can route through this device: it offers an exit node and an admin approved it.
     var isServingAsExitNode: Bool { isOfferingExitNode && exitNodeApproved == true }
     /// What offering this Mac as an exit node means right now.
-    var exitNodeOfferExplanation: String {
+    var exitNodeOfferExplanation: String { exitNodeOfferExplanation(usingExitNode: currentExitNodeID != nil) }
+    /// The same for one network of several: usingExitNode says whether this
+    /// device uses an exit node, of this network or another.
+    func exitNodeOfferExplanation(usingExitNode: Bool) -> String {
         if isServingAsExitNode {
             return "Other devices can now send their internet traffic through this Mac. It stays awake while Covee is open; keep it connected. Its own local network is not shared."
         }
         if isOfferingExitNode {
             return "Waiting for approval: an admin approves it in the admin console, under Devices → Manage."
         }
-        if currentExitNodeID != nil {
+        if usingExitNode {
             return "Stop using an exit node to offer this Mac as one."
         }
         return "Let other devices send their internet traffic through this Mac, after an admin approves it."

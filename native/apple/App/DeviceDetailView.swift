@@ -3,8 +3,10 @@ import SwiftUI
 import AppKit
 #endif
 
-/// One device in the network: its addresses, a terminal on it, and its screen.
+/// One device in a network: its addresses, a terminal on it, and its screen.
 struct DeviceDetailView: View {
+    /// The coordinator of the device's network.
+    let network: String
     let peerID: String
     @ObservedObject var controller: TunnelController
     @State private var sshAnswers: Bool?
@@ -16,7 +18,7 @@ struct DeviceDetailView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
 
-    private var peer: PeerStatus? { controller.providerStatus.peers.first { $0.id == peerID } }
+    private var peer: PeerStatus? { controller.connection(network)?.status.peers.first { $0.id == peerID } }
 
     var body: some View {
         Group {
@@ -27,7 +29,7 @@ struct DeviceDetailView: View {
                                        description: Text("This device is not visible from here right now."))
             }
         }
-        .task(id: peerID) { await probe() }
+        .task(id: network + " " + peerID) { await probe() }
         #if os(iOS)
         .fullScreenCover(item: $terminal) { session in
             NavigationStack { TerminalScreen(session: session) { terminal = nil } }
@@ -39,14 +41,21 @@ struct DeviceDetailView: View {
     }
 
     private func details(_ peer: PeerStatus) -> some View {
-        let target = RemoteTarget(peer: peer)
+        let target = RemoteTarget(peer: peer, network: network)
         return Form {
             Section {
                 LabeledContent("Status", value: peer.online ? "Online" : "Offline")
                 if let os = peer.os, !os.isEmpty { LabeledContent("System", value: os) }
                 LabeledContent("Name") { Text(peer.name).textSelection(.enabled) }
+                if controller.connections.count > 1, let host = controller.connection(network)?.host {
+                    LabeledContent("Network", value: host)
+                }
                 ForEach(peer.ips, id: \.self) { ip in
                     LabeledContent("Address") { Text(ip).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
+                }
+            } footer: {
+                if let own = peer.networkIPs, !own.isEmpty {
+                    Text("Another network you are connected to uses this device's address there (\(own.joined(separator: ", "))), so this device reaches it at the address above.")
                 }
             }
             if target.canBeReached {
@@ -95,7 +104,7 @@ struct DeviceDetailView: View {
 
     private func probe() async {
         guard let peer, peer.online else { return }
-        let target = RemoteTarget(peer: peer)
+        let target = RemoteTarget(peer: peer, network: network)
         guard target.canBeReached else { return }
         async let ssh = PortProbe.isOpen(host: target.address, port: 22)
         async let screen = PortProbe.isOpen(host: target.address, port: 5900)

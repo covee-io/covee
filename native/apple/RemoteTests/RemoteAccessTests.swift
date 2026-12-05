@@ -73,12 +73,61 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertEqual(store.sshUser(for: "n1"), "alex", "forgetting the identity keeps the user name")
     }
 
+    func testEachNetworksDevicesHaveTheirOwnRecords() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "covee.tests.remote." + UUID().uuidString))
+        let store = RemoteAccessStore(defaults: defaults)
+        let key = try NIOSSHPublicKey(openSSHPublicKey: ed25519)
+        let home = "https://control.example.com", office = "https://office.example.org"
+        // Both networks have a device with the ID 1.
+        let atHome = RemoteAccessStore.device("1", network: home), atOffice = RemoteAccessStore.device("1", network: office)
+        XCTAssertNotEqual(atHome, atOffice)
+        XCTAssertEqual(RemoteAccessStore.device("1", network: ""), "1")
+
+        // Records from before they were per network stay with the network used last, and no other.
+        store.rememberHostKey(key, for: "1")
+        store.rememberSSHUser("alex", for: "1")
+        store.rememberScreenUser("Alex", for: "1")
+        XCTAssertNil(store.hostKey(for: atHome), "until a network has adopted them, they are nobody's")
+        store.adoptEarlierRecords(for: home)
+        store.adoptEarlierRecords(for: office)
+        XCTAssertEqual(defaults.string(forKey: RemoteAccessStore.inheritsKey), home, "decided once")
+        XCTAssertEqual(store.earlierName(of: atHome), "1")
+        XCTAssertNil(store.earlierName(of: atOffice))
+        XCTAssertEqual(store.hostKey(for: atHome), key)
+        XCTAssertEqual(store.sshUser(for: atHome), "alex")
+        XCTAssertEqual(store.screenUser(for: atHome), "Alex")
+        XCTAssertNil(store.hostKey(for: atOffice), "another network's device with the same ID is another device")
+        XCTAssertNil(store.sshUser(for: atOffice))
+        XCTAssertNil(store.screenUser(for: atOffice))
+
+        // New records are the device's own.
+        store.rememberSSHUser("root", for: atOffice)
+        store.rememberSSHUser("sam", for: atHome)
+        XCTAssertEqual(store.sshUser(for: atOffice), "root")
+        XCTAssertEqual(store.sshUser(for: atHome), "sam")
+        store.forgetHostKey(for: atHome)
+        XCTAssertNil(store.hostKey(for: atHome), "forgetting also forgets the record from before")
+
+        // A device that was never connected adopts nothing.
+        let fresh = RemoteAccessStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "covee.tests.remote." + UUID().uuidString)))
+        fresh.adoptEarlierRecords(for: "")
+        fresh.rememberSSHUser("alex", for: "1")
+        fresh.adoptEarlierRecords(for: home)
+        XCTAssertNil(fresh.sshUser(for: atHome))
+        XCTAssertNil(fresh.earlierName(of: atHome))
+    }
+
     func testTargetsComeFromPeers() throws {
         let peer = try JSONDecoder().decode(PeerStatus.self, from: Data(#"""
         {"id":"nS1","name":"build-server.mesh.example.com.","ips":["fd7a:115c:a1e0::2","100.64.0.2"],"online":true,
          "os":"linux","sshHostKeys":["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHOWcNUv8XoCWpD9I0o2KrU2aIO2hvhLGwVlQNKkS5d0"]}
         """#.utf8))
         let target = RemoteTarget(peer: peer)
+        XCTAssertEqual(target.id, "nS1")
+        let inOffice = RemoteTarget(peer: peer, network: "https://office.example.org")
+        XCTAssertEqual(inOffice.id, RemoteAccessStore.device("nS1", network: "https://office.example.org"))
+        XCTAssertNotEqual(inOffice.id, RemoteTarget(peer: peer, network: "https://control.example.com").id, "the same ID in another network is another device")
+        XCTAssertEqual(inOffice.address, target.address)
         XCTAssertEqual(target.address, "100.64.0.2", "the IPv4 address in the network")
         XCTAssertEqual(target.name, "build-server")
         XCTAssertTrue(target.hasNetworkSSH && target.canBeReached && !target.isMac)

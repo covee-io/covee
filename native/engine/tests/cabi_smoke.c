@@ -92,7 +92,57 @@ int main(void) {
     if (!require(covee_write_packet(failed, valid, sizeof(valid)) == COVEE_CLOSED, "packet accepted after fatal storage failure")) return 1;
     if (!require(covee_read_packet(failed, valid, sizeof(valid)) == COVEE_CLOSED, "packet delivered after fatal storage failure")) return 1;
     if (!require(covee_destroy(failed) == 0, "failed engine destroy failed")) return 1;
-    printf("{\"result\":\"passed\",\"platform\":\"macos-arm64\",\"realBackendStart\":true,\"stateCallbackWrites\":%d,\"stateRestore\":true,\"eventRetry\":true,\"stopUnblocksPacketRead\":true,\"persistenceFailureStopsTunnel\":true,\"persistenceErrorAfterStop\":true,\"hostTunnelOpened\":false,\"dataplaneConnectivityTested\":false}\n", writes);
+    if (!require(covee_connect(handle, config, reason, sizeof(reason)) == COVEE_INVALID_ARGUMENT, "connect on a destroyed handle accepted")) return 1;
+
+    /* A handle for several networks at once. */
+    const char *networks = "{\"networks\":[{\"controlURL\":\"http://127.0.0.1:9\",\"hostname\":\"covee-c-abi\",\"acceptRoutes\":true}],\"requireNetworkAck\":false}";
+    if (!require(covee_create("{\"networks\":[]}", "{}", persist, &writes) == 0, "a tunnel without networks accepted")) return 1;
+    if (!require(covee_create("{\"networks\":[{\"controlURL\":\"http://controller.example\",\"hostname\":\"c-abi\"}]}", "{}", persist, &writes) == 0, "a tunnel with an unsafe controller accepted")) return 1;
+    free(state);
+    state = NULL;
+    int before = writes;
+    int64_t tunnel = covee_create(networks, "{}", persist, &writes);
+    if (!require(tunnel > 0, "tunnel create failed")) return 1;
+    if (!require(covee_connect(tunnel, "{\"controlURL\":\"http://127.0.0.1:10\",\"hostname\":\"covee-c-abi\"}", reason, sizeof(reason)) == COVEE_ERROR, "connect before start accepted")) return 1;
+    if (!require(covee_start(tunnel) == 0, "tunnel failed to start")) return 1;
+    if (!require(writes > before && state != NULL && strstr(state, "\"net/") && strstr(state, "_covee-networks"), "the network's sign-in was not saved in its own place")) return 1;
+    int found = 0;
+    for (int i = 0; i < 40 && !found; i++) {
+        n = covee_next_event(tunnel, event, 1024 * 1024 + 1);
+        found = n > 0 && strstr(event, "\"connections\":[{\"controlURL\":\"http://127.0.0.1:9\"") != NULL;
+    }
+    if (!require(found, "tunnel status has no connection")) return 1;
+    if (!require(covee_connect(tunnel, "{\"controlURL\":\"http://127.0.0.1:9\",\"hostname\":\"covee-c-abi\"}", reason, sizeof(reason)) == COVEE_ERROR && strstr(reason, "already connected"), "connecting to a network twice accepted")) return 1;
+    if (!require(covee_connect(tunnel, "{\"controlURL\":\"http://controller.example\",\"hostname\":\"c-abi\"}", reason, sizeof(reason)) == COVEE_ERROR && strstr(reason, "HTTPS"), "connecting to an unsafe controller accepted")) return 1;
+    if (!require(covee_connect(tunnel, "not json", NULL, 0) == COVEE_INVALID_ARGUMENT, "missing connect reason buffer accepted")) return 1;
+    if (!require(covee_disconnect(tunnel, "{\"controlURL\":\"https://elsewhere.example\"}", reason, sizeof(reason)) == COVEE_ERROR && strstr(reason, "not connected"), "leaving a network this device is not on accepted")) return 1;
+    if (!require(covee_set_accept_routes(tunnel, "{\"network\":\"http://127.0.0.1:9\",\"accept\":false}", reason, sizeof(reason)) == 0, "a request that names its network failed")) return 1;
+    if (!require(covee_set_accept_routes(tunnel, "{\"accept\":true}", reason, sizeof(reason)) == 0, "a request to the only network failed")) return 1;
+    if (!require(covee_set_accept_routes(tunnel, "{\"network\":\"https://elsewhere.example\",\"accept\":true}", reason, sizeof(reason)) == COVEE_ERROR, "a request for another network accepted")) return 1;
+    if (!require(covee_write_packet(tunnel, invalid, sizeof(invalid)) != 0, "tunnel accepted a malformed packet")) return 1;
+    struct reader tunnel_reader = { .handle = tunnel, .result = 0 };
+    if (!require(pthread_create(&thread, NULL, read_packet, &tunnel_reader) == 0, "tunnel reader thread failed")) return 1;
+    if (!require(covee_disconnect(tunnel, "{\"controlURL\":\"http://127.0.0.1:9\"}", reason, sizeof(reason)) == 0, "leaving the network failed")) return 1;
+    if (!require(covee_stop(tunnel) == 0, "tunnel stop failed")) return 1;
+    pthread_join(thread, NULL);
+    if (!require(tunnel_reader.result == COVEE_CLOSED, "tunnel stop did not unblock read")) return 1;
+    if (!require(covee_destroy(tunnel) == 0, "tunnel destroy failed")) return 1;
+    /* The state a tunnel saved starts another, and one network's handle
+     * refuses the tunnel's calls. */
+    int64_t again = covee_create(networks, state, persist, &writes);
+    if (!require(again > 0, "tunnel state could not be restored")) return 1;
+    covee_destroy(again);
+    int64_t single = covee_create(config, "{}", persist, &writes);
+    if (!require(single > 0 && covee_connect(single, "{\"controlURL\":\"http://127.0.0.1:10\",\"hostname\":\"covee-c-abi\"}", reason, sizeof(reason)) == COVEE_ERROR && strstr(reason, "one network"), "one network's handle took another network")) return 1;
+    covee_destroy(single);
+    failures = 0;
+    int64_t failed_tunnel = covee_create(networks, "{}", fail_persist, &failures);
+    if (!require(failed_tunnel > 0 && covee_start(failed_tunnel) == COVEE_ERROR && failures > 0, "failed persistence did not fail the tunnel's start")) return 1;
+    if (!require(covee_last_error(failed_tunnel, error, sizeof(error)) > 1 && strstr(error, "Durable client identity"), "the tunnel's fatal storage error was overwritten")) return 1;
+    n = covee_next_event(failed_tunnel, event, 1024 * 1024 + 1);
+    if (!require(n > 0 && strstr(event, "\"code\":\"persistence\""), "the tunnel's fatal persistence event is missing")) return 1;
+    if (!require(covee_destroy(failed_tunnel) == 0, "failed tunnel destroy failed")) return 1;
+    printf("{\"result\":\"passed\",\"platform\":\"macos-arm64\",\"realBackendStart\":true,\"severalNetworks\":true,\"stateCallbackWrites\":%d,\"stateRestore\":true,\"eventRetry\":true,\"stopUnblocksPacketRead\":true,\"persistenceFailureStopsTunnel\":true,\"persistenceErrorAfterStop\":true,\"hostTunnelOpened\":false,\"dataplaneConnectivityTested\":false}\n", writes);
     free(event);
     free(state);
     return 0;

@@ -3,7 +3,8 @@ import Network
 
 /// A device to open a terminal on or share the screen of.
 struct RemoteTarget: Codable, Hashable, Identifiable {
-    /// The network's stable ID for the device, which survives a rename.
+    /// The device's network and its stable ID there, which survives a rename
+    /// (RemoteAccessStore.device).
     let id: String
     let name: String
     /// Where to connect: the device's IPv4 address in the network, else its first address.
@@ -20,8 +21,11 @@ struct RemoteTarget: Codable, Hashable, Identifiable {
         self.publishedHostKeys = publishedHostKeys
     }
 
-    init(peer: PeerStatus) {
-        self.init(id: peer.id, name: peer.displayName,
+    /// network is the coordinator of the peer's network. With it, what Covee
+    /// remembers about the device stays apart from another network's device
+    /// with the same ID.
+    init(peer: PeerStatus, network: String = "") {
+        self.init(id: RemoteAccessStore.device(peer.id, network: network), name: peer.displayName,
                   address: peer.ips.first { !$0.contains(":") } ?? peer.ips.first ?? peer.name,
                   os: peer.os, publishedHostKeys: peer.sshHostKeys ?? [])
     }

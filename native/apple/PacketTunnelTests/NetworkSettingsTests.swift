@@ -89,7 +89,48 @@ final class NetworkSettingsTests: XCTestCase {
         ]
         for object in refused { XCTAssertNil(message(object), "\(object)") }
         XCTAssertNil(AppMessage(Data("not json".utf8)))
-        XCTAssertNil(AppMessage(Data(("{\"command\":\"status\",\"pad\":\"" + String(repeating: "x", count: 1100) + "\"}").utf8)), "over 1 KiB")
+        XCTAssertNil(AppMessage(Data(("{\"command\":\"status\",\"pad\":\"" + String(repeating: "x", count: 1100) + "\"}").utf8)), "an unknown key")
+        XCTAssertNil(AppMessage(Data(("{\"command\":\"setExitNode\",\"allowLAN\":false,\"id\":\"n1\",\"network\":\"https://" + String(repeating: "x", count: AppMessage.maximumBytes) + ".example.com\"}").utf8)), "over the size limit")
+    }
+
+    func testRequestsForOneOfSeveralNetworksNameIt() {
+        func message(_ object: Any) -> AppMessage? { AppMessage(try! JSONSerialization.data(withJSONObject: object)) }
+        let network = "https://office.example.org"
+        XCTAssertEqual(message(["command": "setExitNode", "id": "n1", "allowLAN": true, "network": network]), .setExitNode(id: "n1", allowLAN: true, network: network))
+        XCTAssertEqual(message(["command": "setOfferExitNode", "offer": true, "network": network]), .setOfferExitNode(offer: true, network: network))
+        XCTAssertEqual(message(["command": "setAcceptRoutes", "accept": false, "network": network]), .setAcceptRoutes(accept: false, network: network))
+        XCTAssertNotEqual(message(["command": "setAcceptRoutes", "accept": false, "network": network]), .setAcceptRoutes(accept: false))
+
+        let added = TunnelNetworks.Network(controlURL: network, hostname: "mac", acceptRoutes: false)!
+        XCTAssertEqual(message(["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": false]), .connect(added))
+        XCTAssertEqual(message(["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": false, "authKey": "hskey-example"]), .connect(added, authKey: "hskey-example"))
+        XCTAssertEqual(message(["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": false, "authKey": String(repeating: "k", count: 4096)]),
+                       .connect(added, authKey: String(repeating: "k", count: 4096)), "a key of the largest size fits in a request")
+        XCTAssertEqual(message(["command": "disconnect", "controlURL": network]), .disconnect(controlURL: network))
+
+        let refused: [Any] = [
+            ["command": "status", "network": network],
+            ["command": "setExitNode", "id": "n1", "allowLAN": true, "network": 7],
+            ["command": "setExitNode", "id": "n1", "allowLAN": true, "network": ""],
+            ["command": "setExitNode", "id": "n1", "allowLAN": true, "network": "https://office.example.org\n"],
+            ["command": "setAcceptRoutes", "accept": true, "network": network, "extra": 1],
+            ["command": "connect", "controlURL": network, "hostname": "mac"],
+            ["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": 1],
+            ["command": "connect", "controlURL": "http://office.example.org", "hostname": "mac", "acceptRoutes": true],
+            ["command": "connect", "controlURL": "https://user:secret@office.example.org", "hostname": "mac", "acceptRoutes": true],
+            ["command": "connect", "controlURL": "https://office.example.org/path", "hostname": "mac", "acceptRoutes": true],
+            ["command": "connect", "controlURL": network, "hostname": "", "acceptRoutes": true],
+            ["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": true, "authKey": ""],
+            ["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": true, "authKey": "two words"],
+            ["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": true, "authKey": "line\nbreak"],
+            ["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": true, "authKey": String(repeating: "k", count: 4097)],
+            ["command": "connect", "controlURL": network, "hostname": "mac", "acceptRoutes": true, "caPEM": "x"],
+            ["command": "disconnect"],
+            ["command": "disconnect", "controlURL": ""],
+            ["command": "disconnect", "controlURL": 7],
+            ["command": "disconnect", "controlURL": network, "hostname": "mac"],
+        ]
+        for object in refused { XCTAssertNil(message(object), "\(object)") }
     }
 
     func testDefaultRouteMasksAndWithdrawal() throws {

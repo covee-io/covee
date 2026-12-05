@@ -223,7 +223,13 @@ enum ScreenSharePasswords {
          kSecAttrAccount as String: device, kSecUseDataProtectionKeychain as String: true]
     }
 
+    /// The password saved for the device, or the one saved for it before
+    /// passwords were kept per network (RemoteAccessStore.earlierName).
     static func read(for device: String) -> String? {
+        item(device) ?? RemoteAccessStore().earlierName(of: device).flatMap(item)
+    }
+
+    private static func item(_ device: String) -> String? {
         var request = query(device)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -242,5 +248,6 @@ enum ScreenSharePasswords {
 
     static func forget(_ device: String) {
         SecItemDelete(query(device) as CFDictionary)
+        if let earlier = RemoteAccessStore().earlierName(of: device) { SecItemDelete(query(earlier) as CFDictionary) }
     }
 }

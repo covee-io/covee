@@ -52,46 +52,66 @@ type engineConfig struct {
 
 func parseConfig(raw []byte) (engineConfig, error) {
 	var cfg engineConfig
+	if err := decodeConfig(raw, &cfg); err != nil {
+		return cfg, err
+	}
+	if err := cfg.validateNetwork(); err != nil {
+		return cfg, err
+	}
+	return cfg, validateInterfaceName(cfg.TunnelInterfaceName)
+}
+
+// decodeConfig reads one JSON object with no fields config does not have.
+func decodeConfig(raw []byte, config any) error {
 	if len(raw) > 128<<10 {
-		return cfg, errors.New("config exceeds 128 KiB")
+		return errors.New("config exceeds 128 KiB")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return cfg, errors.New("invalid engine config JSON")
+	if err := dec.Decode(config); err != nil {
+		return errors.New("invalid engine config JSON")
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return cfg, errors.New("config must contain one JSON object")
+		return errors.New("config must contain one JSON object")
 	}
+	return nil
+}
+
+// validateNetwork checks what a config says about one network.
+func (cfg engineConfig) validateNetwork() error {
 	u, err := url.Parse(cfg.ControlURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return cfg, errors.New("controlURL must be a controller origin without credentials, path, query, or fragment")
+		return errors.New("controlURL must be a controller origin without credentials, path, query, or fragment")
 	}
 	loopback := strings.EqualFold(u.Hostname(), "localhost")
 	if ip := net.ParseIP(u.Hostname()); ip != nil {
 		loopback = ip.IsLoopback()
 	}
 	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) {
-		return cfg, errors.New("controlURL requires HTTPS; HTTP is limited to loopback")
+		return errors.New("controlURL requires HTTPS; HTTP is limited to loopback")
 	}
 	if len(cfg.Hostname) == 0 || len(cfg.Hostname) > 253 || strings.ContainsAny(cfg.Hostname, "\x00\r\n\t /\\") {
-		return cfg, errors.New("hostname is missing or invalid")
+		return errors.New("hostname is missing or invalid")
 	}
 	if len(cfg.AuthKey) > 4096 || strings.ContainsAny(cfg.AuthKey, "\x00\r\n") {
-		return cfg, errors.New("authKey is invalid")
+		return errors.New("authKey is invalid")
 	}
 	if len(cfg.CAPEM) > 64<<10 {
-		return cfg, errors.New("caPEM exceeds 64 KiB")
+		return errors.New("caPEM exceeds 64 KiB")
 	}
-	if len(cfg.TunnelInterfaceName) > 15 {
-		return cfg, errors.New("tunnelInterfaceName exceeds interface name limit")
+	return nil
+}
+
+func validateInterfaceName(name string) error {
+	if len(name) > 15 {
+		return errors.New("tunnelInterfaceName exceeds interface name limit")
 	}
-	for _, ch := range cfg.TunnelInterfaceName {
+	for _, ch := range name {
 		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.') {
-			return cfg, errors.New("tunnelInterfaceName must contain only ASCII interface name characters")
+			return errors.New("tunnelInterfaceName must contain only ASCII interface name characters")
 		}
 	}
-	return cfg, nil
+	return nil
 }
 
 type networkSettings struct {
@@ -116,6 +136,10 @@ type peerStatus struct {
 	ExitNode bool `json:"exitNode"`
 	// Routes are the local networks the peer currently serves as subnet router.
 	Routes []string `json:"routes"`
+	// NetworkIPs are the peer's addresses in its own network, when IPs are
+	// stand-ins this device uses in their place (a tunnel with several
+	// networks, rewrite.go).
+	NetworkIPs []string `json:"networkIPs,omitempty"`
 	// OS is the peer's operating system as it reports it, such as macOS or linux.
 	OS string `json:"os,omitempty"`
 	// SSHHostKeys are the SSH host keys a peer running Tailscale SSH publishes
@@ -144,7 +168,7 @@ type engineStatus struct {
 	AcceptRoutes bool `json:"acceptRoutes"`
 	// Networks are the coordinators this device has a saved sign-in for, so
 	// the app can offer them again without typing their address.
-	Networks []knownNetwork `json:"networks"`
+	Networks []knownNetwork `json:"networks,omitempty"`
 }
 
 type knownNetwork struct {
@@ -157,25 +181,25 @@ type knownNetwork struct {
 var canOfferExitNode = runtime.GOOS != "ios"
 
 type engine struct {
-	cfg         engineConfig
-	store       *keychainStore
-	tun         *packetDevice
-	done        chan struct{}
-	stopOnce    sync.Once
-	lifeMu      sync.Mutex
-	started     bool
-	backend     *ipnlocal.LocalBackend
+	outbox
+	cfg   engineConfig
+	store *keychainStore
+	// state is where the backend keeps this network's sign-in: the whole
+	// store for an engine alone, one network's part of it in a tunnel.
+	state    stateStore
+	tun      *packetDevice
+	stopOnce sync.Once
+	lifeMu   sync.Mutex
+	started  bool
+	backend  *ipnlocal.LocalBackend
+	// live is the backend once it exists, for readers that hold no lock.
+	live        atomic.Pointer[ipnlocal.LocalBackend]
 	netstack    *netstack.Impl
 	netmon      *netmon.Monitor
 	dialer      *tsdial.Dialer
 	ctx         context.Context
 	cancel      context.CancelFunc
 	workers     sync.WaitGroup
-	settings    chan []byte
-	statuses    chan []byte
-	errors      chan []byte
-	eventMu     sync.Mutex
-	eventHold   []byte
 	packetMu    sync.Mutex
 	packetHold  []byte
 	errMu       sync.Mutex
@@ -184,11 +208,6 @@ type engine struct {
 	ackMu       sync.Mutex
 	acks        map[uint64]chan error
 	nextGen     atomic.Uint64
-	// Final native deliveries/status publication cannot cross a fatal latch.
-	// Never hold this lock while calling the backend or waiting for a packet.
-	deliveryMu     sync.RWMutex
-	fatal          atomic.Bool
-	fatalDelivered bool // eventMu
 	// Once started, a backend that needs a login gets one sign-in request
 	// per time it enters that state (see signInIfNeeded).
 	signInReady atomic.Bool
@@ -198,6 +217,20 @@ type engine struct {
 	roots      *x509.CertPool
 	controlKey atomic.Pointer[string]
 	remembered atomic.Bool
+	// Set by a tunnel that carries several networks (tunnel.go), before
+	// start: it chooses where this network's sign-in is kept once the
+	// coordinator can be asked who it is, and takes the network settings,
+	// statuses and problems that an engine alone queues as its own events.
+	chooseState func() (stateStore, error)
+	onNetwork   func(networkSettings) error
+	onStatus    func(engineStatus)
+	onProblem   func(string)
+}
+
+// stateStore is the part of ipn.StateStore the engine and its backend use.
+type stateStore interface {
+	ReadState(ipn.StateKey) ([]byte, error)
+	WriteState(ipn.StateKey, []byte) error
 }
 
 // engineLogf receives the backend's log; the app keeps it off. Tests may set it.
@@ -219,19 +252,27 @@ const (
 	signInRetry = 30 * time.Second
 )
 
+// newEngine makes an engine that runs alone and owns the whole store.
 func newEngine(cfg engineConfig, store *keychainStore) *engine {
+	e := newEngineIn(cfg, store)
+	e.store = store
+	store.onFailure = e.failPersistence
+	return e
+}
+
+// newEngineIn makes an engine that keeps its sign-in in state. In a tunnel
+// that is one network's part of the store, chosen at start (chooseState),
+// and the tunnel answers for the store's failures.
+func newEngineIn(cfg engineConfig, state stateStore) *engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	tun := newPacketDevice()
 	if cfg.TunnelInterfaceName != "" {
 		tun.name = cfg.TunnelInterfaceName
 	}
-	e := &engine{
-		cfg: cfg, store: store, tun: tun, done: make(chan struct{}), ctx: ctx, cancel: cancel,
-		settings: make(chan []byte, 8), statuses: make(chan []byte, 1), errors: make(chan []byte, 8),
+	return &engine{
+		outbox: newOutbox(), cfg: cfg, state: state, tun: tun, ctx: ctx, cancel: cancel,
 		acks: make(map[uint64]chan error),
 	}
-	store.onFailure = e.failPersistence
-	return e
 }
 
 // WriteState callers may hold backend locks. Close only our packet boundary
@@ -269,7 +310,6 @@ func (e *engine) start() error {
 	envknob.SetNoLogsNoSupport()
 	logf := engineLogf
 	sys := tsd.NewSystem()
-	sys.Set(e.store)
 	if e.cfg.CAPEM != "" {
 		roots, err := x509.SystemCertPool()
 		if err != nil {
@@ -289,6 +329,17 @@ func (e *engine) start() error {
 	dialer := &tsdial.Dialer{Logf: logf}
 	dialer.SetBus(sys.Bus.Get())
 	e.dialer = dialer
+	if e.chooseState != nil {
+		// Choosing may ask the coordinator who it is, which needs the
+		// monitor the packet engine would give the dialer further down.
+		dialer.SetNetMon(nm)
+		state, err := e.chooseState()
+		if err != nil {
+			return err
+		}
+		e.state = state
+	}
+	sys.Set(e.state)
 	routes := &router.CallbackRouter{SetBoth: e.applyNetwork, SplitDNS: true, InitialMTU: 1280}
 	wg, err := wgengine.NewUserspaceEngine(logf, wgengine.Config{
 		Tun: e.tun, Router: routes, DNS: routes, NetMon: nm,
@@ -332,6 +383,7 @@ func (e *engine) start() error {
 		return fmt.Errorf("start name service: %w", err)
 	}
 	e.backend = lb
+	e.live.Store(lb)
 	watchReady := make(chan struct{})
 	var watchAdded sync.Once
 	e.workers.Add(2)
@@ -459,6 +511,9 @@ func (e *engine) applyNetwork(rcfg *router.Config, dcfg *dns.OSConfig) error {
 		}
 		n.MatchDomains, n.SearchDomains = domainStrings(dcfg.MatchDomains), domainStrings(dcfg.SearchDomains)
 	}
+	if e.onNetwork != nil {
+		return e.onNetwork(n)
+	}
 	raw, err := json.Marshal(struct {
 		Type    string          `json:"type"`
 		Network networkSettings `json:"network"`
@@ -519,6 +574,10 @@ func (e *engine) publishStatus(lb *ipnlocal.LocalBackend) {
 	if e.fatal.Load() {
 		return
 	}
+	if e.onStatus != nil {
+		e.onStatus(e.buildStatus(lb))
+		return
+	}
 	raw, err := json.Marshal(struct {
 		Type   string       `json:"type"`
 		Status engineStatus `json:"status"`
@@ -527,22 +586,7 @@ func (e *engine) publishStatus(lb *ipnlocal.LocalBackend) {
 		e.recordError(errors.New("status exceeds event limit"))
 		return
 	}
-	// Only the newest status snapshot matters; never let a paused GUI block
-	// coordination or grow memory without bound.
-	e.deliveryMu.RLock()
-	defer e.deliveryMu.RUnlock()
-	if e.fatal.Load() {
-		return
-	}
-	select {
-	case <-e.statuses:
-	default:
-	}
-	select {
-	case <-e.done:
-	case e.statuses <- raw:
-	default:
-	}
+	e.putStatus(raw)
 }
 
 // buildStatus is the snapshot publishStatus sends to the app.
@@ -740,9 +784,13 @@ func (e *engine) setOfferExitNode(raw []byte) error {
 
 var secretPattern = regexp.MustCompile(`(?i)\b(?:tskey|hskey|privkey|nodekey|mkey)[-_:][a-z0-9_:.-]+`)
 
-func (e *engine) sanitize(message string) string {
-	if e.cfg.AuthKey != "" {
-		message = strings.ReplaceAll(message, e.cfg.AuthKey, "[redacted]")
+func (e *engine) sanitize(message string) string { return e.cfg.sanitized(message) }
+
+// sanitized makes a message safe to show: no key, no control characters,
+// and not too long.
+func (cfg engineConfig) sanitized(message string) string {
+	if cfg.AuthKey != "" {
+		message = strings.ReplaceAll(message, cfg.AuthKey, "[redacted]")
 	}
 	message = secretPattern.ReplaceAllString(message, "[redacted]")
 	message = strings.Map(func(r rune) rune {
@@ -771,6 +819,10 @@ func (e *engine) recordError(err error) {
 	e.lastError = message
 	e.lastErrorAt = time.Now()
 	e.errMu.Unlock()
+	if e.onProblem != nil {
+		e.onProblem(message)
+		return
+	}
 	raw, _ := json.Marshal(struct {
 		Type  string `json:"type"`
 		Error string `json:"error"`
@@ -780,6 +832,69 @@ func (e *engine) recordError(err error) {
 	case e.errors <- raw:
 	default:
 	}
+}
+
+func (e *engine) box() *outbox { return &e.outbox }
+
+// submit takes a packet from the system.
+func (e *engine) submit(p []byte) error { return e.tun.inject(p) }
+
+// An engine alone carries one network; a tunnel adds and removes them.
+func (e *engine) connect([]byte) error    { return errOneNetwork }
+func (e *engine) disconnect([]byte) error { return errOneNetwork }
+
+// exitNode reports the exit node the network uses, and whether this device
+// offers itself to the network as one.
+func (e *engine) exitNode() (using string, offering bool) {
+	lb := e.live.Load()
+	if lb == nil {
+		return "", false
+	}
+	prefs := lb.Prefs()
+	if !prefs.Valid() {
+		return "", false
+	}
+	return string(prefs.ExitNodeID()), tsaddr.ContainsExitRoutes(prefs.AdvertiseRoutes())
+}
+
+// problem is the last problem recorded, for covee_last_error.
+func (e *engine) problem() string {
+	e.errMu.Lock()
+	defer e.errMu.Unlock()
+	return e.lastError
+}
+
+// settle is how long a network that was told to stop running is left alone
+// before its backend is shut down, when the process lives on.
+//
+// Tailscale 1.102.3 crashes the process when a backend is shut down while it
+// takes in a network map from its coordinator. Shutdown does not wait for
+// that work: the queue it waits on is closed by then, so the wait returns at
+// once. The work then gives the closed packet engine a network map and a
+// filter, and the engine reads a record of this device that it never took
+// (magicsock: SetNetworkMap after Close leaves no self node but turns the
+// relay client on; SetFilter then dereferences the self node).
+//
+// A backend told to stop running asks for no more network maps, and what it
+// was taking in is done long before this. When the whole tunnel stops, the
+// process is about to exit and nothing waits.
+var settle = time.Second
+
+// retire takes the engine off its network now and shuts it down once it has
+// settled, or at once when cancel closes. A tunnel uses it for a network
+// that leaves while the others stay.
+func (e *engine) retire(cancel <-chan struct{}) {
+	e.tun.Close()
+	if lb := e.live.Load(); lb != nil {
+		_, _ = lb.EditPrefs(&ipn.MaskedPrefs{Prefs: ipn.Prefs{WantRunning: false}, WantRunningSet: true})
+		timer := time.NewTimer(settle)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-cancel:
+		}
+	}
+	e.stop()
 }
 
 func (e *engine) stop() {
@@ -805,63 +920,6 @@ func (e *engine) stop() {
 			e.dialer.Close()
 		}
 	})
-}
-
-func (e *engine) nextEvent(capacity int) ([]byte, int) {
-	e.eventMu.Lock()
-	defer e.eventMu.Unlock()
-	timer := time.NewTimer(250 * time.Millisecond)
-	defer timer.Stop()
-	for {
-		e.deliveryMu.RLock()
-		if e.fatal.Load() {
-			// A previously short-buffered network/Running event is obsolete.
-			e.eventHold = nil
-			if e.fatalDelivered {
-				e.deliveryMu.RUnlock()
-				return nil, codeClosed
-			}
-			if len(persistenceEvent)+1 > capacity {
-				e.deliveryMu.RUnlock()
-				return nil, codeSmall
-			}
-			e.fatalDelivered = true
-			e.deliveryMu.RUnlock()
-			return persistenceEvent, len(persistenceEvent)
-		}
-		select {
-		case <-e.done:
-			e.deliveryMu.RUnlock()
-			return nil, codeClosed
-		default:
-		}
-		if e.eventHold != nil {
-			if len(e.eventHold)+1 > capacity {
-				e.deliveryMu.RUnlock()
-				return nil, codeSmall
-			}
-			out := e.eventHold
-			e.eventHold = nil
-			e.deliveryMu.RUnlock()
-			return out, len(out)
-		}
-		e.deliveryMu.RUnlock()
-		select {
-		case e.eventHold = <-e.settings:
-		default:
-		}
-		if e.eventHold == nil {
-			select {
-			case <-e.done:
-				// Recheck the sticky fatal event before reporting CLOSED.
-			case e.eventHold = <-e.settings:
-			case e.eventHold = <-e.errors:
-			case e.eventHold = <-e.statuses:
-			case <-timer.C:
-				return nil, 0
-			}
-		}
-	}
 }
 
 func (e *engine) readPacket(capacity int) ([]byte, int) {

@@ -48,6 +48,27 @@ To stop the selected runtime while retaining its state:
 python3 scripts/deploy.py down --directory /srv/covee/runtime
 ```
 
+## Device addresses
+
+By default the coordinator gives devices addresses from all of `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, counting up from the first, so every network prepared this way hands out the same addresses. To give a network a range of its own, add an optional `address_range` object to the deployment JSON before `prepare`:
+
+```json
+"address_range": {"v4": "100.72.16.0/20", "v6": "fd7a:115c:a1e0:1f2e::/64"}
+```
+
+A device connected to several networks at once then meets no address twice. `covee setup` picks a random range like this one for every new network.
+
+| Field | Meaning |
+| --- | --- |
+| `v4` | A range inside `100.64.0.0/10`: all of it, or a part no smaller than a `/24`. A part must not include `100.100.100.0/24` (devices' name service answers at `100.100.100.100`) or `100.115.92.0/23` (left to ChromeOS). A `/20` has 4,094 addresses. |
+| `v6` | All of `fd7a:115c:a1e0::/48`, or one `/64` inside it. Not `fd7a:115c:a1e0::/64` (it holds the name service, `fd7a:115c:a1e0::53`), `fd7a:115c:a1e0:b1a::/64`, `fd7a:115c:a1e0:ab12::/64` or `fd7a:115c:a1e0:efe3::/64`, which devices keep for other uses. |
+
+Both fields are required, and anything else is rejected. Devices connected to several networks work best when `v4` also stays out of `100.112.0.0/12`: the Mac and iPhone apps take stand-in addresses from there when two networks hand out the same ones. Staying out of `100.64.0.0/20` avoids the devices of networks without a range of their own. `covee setup` avoids both.
+
+The range is fixed when the network is prepared. No command changes it, renaming and restoring a backup keep it, and `validate` refuses a runtime whose coordinator settings differ from the recorded range. Devices keep the addresses they have, so there is no command that moves a running network to another range. A deployment without `address_range` keeps handing out addresses as before, and `validate` does not check its ranges. The disposable lab has its own small range and accepts none.
+
+The coordinator hands out addresses in order and does not go back while it runs: a removed device's address is free again only after the coordinator restarts. A `/20` therefore holds 4,094 devices at once, and between two restarts the coordinator can add only as many new devices as it had free addresses when it started. A network that adds short-lived devices in large numbers needs a wider `v4`.
+
 ## Custom DNS
 
 By default clients receive MagicDNS for `dns_base_domain` and nothing else: no global nameservers, split routes, search domains or extra records. Add an optional `dns` object to the deployment JSON, shaped like [dns.example.json](dns.example.json), to push more to every enrolled device.

@@ -91,6 +91,10 @@ MFA and Conditional Access can govern enrollment, but do not establish continuou
 
 The coordinator always serves MagicDNS for `dns_base_domain`. Global, split and search-domain resolvers and extra records are an optional, validated `dns` deployment setting, applied with `update-dns`; see [Custom DNS in the operations guide](../deploy/README.md#custom-dns). The setting is sent to every enrolled device, so it carries no credentials, and validation rejects values Headscale would only log or forward unusably. Resolver choice is an availability and privacy decision: with `override_local_dns` enabled, every name a device does not answer locally, including the coordinator's, depends on the resolvers you list. DNS-over-HTTPS is accepted but not covered by the isolated acceptance, and OS resolver integration on macOS and iOS is a separate native result.
 
+## Device addresses
+
+Devices get addresses inside `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, the only ranges the clients accept. A network prepared with the optional `address_range` deployment setting hands out one part of each, fixed for the network's life; `covee setup` chooses a random part for every new network, so that a device connected to several networks at once meets no address twice. A network prepared without it hands out addresses from the whole of both. See [Device addresses in the operations guide](../deploy/README.md#device-addresses).
+
 ## Storage, logging and recovery
 
 Persist the database, Noise/DERP private keys, configuration/policy references and management audit. Do not replace server keys silently during container recreation. Treat state and backups as sensitive control-plane material. Use encrypted storage and encrypted backups with recovery credentials available independently of the failed host/provider.

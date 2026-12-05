@@ -49,6 +49,40 @@ struct ClientConfiguration: Codable, Equatable {
 }
 
 extension ClientConfiguration {
+    /// How many networks a device is connected to at the same time. An
+    /// iPhone's network extension has little memory, and each network takes
+    /// its share (TunnelNetworks.limit in the extension).
+    #if os(iOS)
+    static let connectedLimit = 2
+    #else
+    static let connectedLimit = 8
+    #endif
+
+    /// What the VPN profile stores for the networks to connect: nonsecret
+    /// values only. The first network is also at the top, where a Covee from
+    /// before it connected to several reads it.
+    static func providerConfiguration(_ networks: [ClientConfiguration]) -> [String: Any] {
+        var values = networks.first?.providerConfiguration ?? [:]
+        values["networks"] = networks.map(\.providerConfiguration)
+        return values
+    }
+
+    /// The networks a VPN profile lists, or the one network of a profile
+    /// saved before Covee connected to several. Entries that are not valid
+    /// are left out, and a network listed twice counts once.
+    static func networks(in values: [String: Any]) -> [ClientConfiguration] {
+        let listed = values["networks"] as? [[String: Any]] ?? [values]
+        var found: [ClientConfiguration] = []
+        for item in listed {
+            guard let controlURL = item["controlURL"] as? String, let hostname = item["hostname"] as? String,
+                  let checked = try? ClientConfiguration(controlURL: controlURL, hostname: hostname,
+                                                         acceptRoutes: item["acceptRoutes"] as? Bool ?? true).validated(),
+                  !found.contains(where: { $0.controlURL == checked.controlURL }) else { continue }
+            found.append(checked)
+        }
+        return found
+    }
+
     // Settings saved before acceptRoutes existed decode with it on, as they behaved.
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -148,10 +182,22 @@ struct SavedNetworks: Codable, Equatable {
 
     /// The networks to list: these, after the one in use when it has not
     /// connected yet, such as one waiting for its first sign-in.
-    func including(_ configuration: ClientConfiguration) -> [Network] {
-        guard let checked = try? configuration.validated(),
-              !networks.contains(where: { $0.controlURL == checked.controlURL }) else { return networks }
-        return [Network(controlURL: checked.controlURL, hostname: checked.hostname, suffix: nil)] + networks
+    func including(_ configuration: ClientConfiguration) -> [Network] { including([configuration]) }
+
+    /// The same for each network in use that has not connected yet.
+    func including(_ configurations: [ClientConfiguration]) -> [Network] {
+        var pending: [Network] = []
+        for configuration in configurations {
+            guard let checked = try? configuration.validated(),
+                  !(networks + pending).contains(where: { $0.controlURL == checked.controlURL }) else { continue }
+            pending.append(Network(controlURL: checked.controlURL, hostname: checked.hostname, suffix: nil))
+        }
+        return pending + networks
+    }
+
+    /// The device name the saved network at this address connects with.
+    func hostname(for controlURL: String) -> String? {
+        networks.first { $0.controlURL == controlURL }?.hostname
     }
 
     private static func suffix(_ value: String?) -> String? {

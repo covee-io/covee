@@ -8,7 +8,7 @@ final class TunnelController: ObservableObject {
     @Published private(set) var providerStatus: ProviderStatus = .empty {
         didSet {
             #if os(macOS)
-            sleepGuard.hold(providerStatus.isServingAsExitNode)
+            sleepGuard.hold(providerStatus.servesAsExitNode)
             #endif
         }
     }
@@ -16,8 +16,10 @@ final class TunnelController: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var operationMessage: String?
     @Published private(set) var changingExitNode = false
+    /// The network connected to last, which the form for a first network
+    /// shows, and the gateway setting, which is one for every network.
     @Published var configuration: ClientConfiguration
-    /// The networks this device has connected to, for switching without typing.
+    /// The networks this device has connected to, for connecting without typing.
     @Published private(set) var savedNetworks: SavedNetworks
 
     #if os(macOS)
@@ -30,6 +32,9 @@ final class TunnelController: ObservableObject {
     /// Marks a start from this app; the extension records other starts as the
     /// system reconnecting by itself (PacketTunnelProvider's startedByAppOption).
     static let startedByAppOption = "coveeStartedByApp"
+    /// Names the network a start's enrollment key is for (PacketTunnelProvider's
+    /// authKeyNetworkOption), so that no other coordinator sees the key.
+    static let authKeyNetworkOption = "authKeyNetwork"
     private let store: ConfigurationStore
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
@@ -45,16 +50,61 @@ final class TunnelController: ObservableObject {
     /// away again once it no longer applies.
     private var statusWarning: String?
 
+    /// Connected to at least one network.
     var connected: Bool { providerStatus.isConnected(systemConnected: status == .connected) }
     var active: Bool { [.connecting, .connected, .reasserting, .disconnecting].contains(status) }
-    var authenticationURL: URL? { (profileConfiguration ?? configuration).trustedAuthenticationURL(providerStatus.authURL) }
-    private var profileConfiguration: ClientConfiguration? {
+    /// The first sign-in a coordinator is waiting for.
+    var authenticationURL: URL? { signIns.first?.url }
+
+    /// The networks the VPN profile connects: those of the running
+    /// connection, or of the last one.
+    private var profileNetworks: [ClientConfiguration] {
         guard let protocolConfiguration = manager?.protocolConfiguration as? NETunnelProviderProtocol,
-              let values = protocolConfiguration.providerConfiguration,
-              let controlURL = values["controlURL"] as? String,
-              let hostname = values["hostname"] as? String else { return nil }
-        let acceptRoutes = values["acceptRoutes"] as? Bool ?? true
-        return try? ClientConfiguration(controlURL: controlURL, hostname: hostname, acceptRoutes: acceptRoutes).validated()
+              let values = protocolConfiguration.providerConfiguration else { return [] }
+        return ClientConfiguration.networks(in: values)
+    }
+    private var profileConfiguration: ClientConfiguration? { profileNetworks.first }
+
+    /// Each network of the running connection, with its status.
+    var connections: [NetworkConnection] {
+        active ? providerStatus.links(to: profileConfiguration?.controlURL) : []
+    }
+    func connection(_ controlURL: String) -> NetworkConnection? { connections.first { $0.controlURL == controlURL } }
+    /// Whether the running connection includes the network, connected or still on its way.
+    func carries(_ controlURL: String) -> Bool {
+        active && (profileNetworks.contains { $0.controlURL == controlURL } || connection(controlURL) != nil)
+    }
+
+    /// A coordinator's sign-in page that this device waits for.
+    struct SignIn: Identifiable {
+        let network: NetworkConnection
+        let url: URL
+        var id: String { network.controlURL }
+    }
+    /// The sign-ins the networks wait for, each checked against its own
+    /// coordinator's address.
+    var signIns: [SignIn] {
+        connections.compactMap { connection in
+            trustedSignIn(connection).map { SignIn(network: connection, url: $0) }
+        }
+    }
+    private func trustedSignIn(_ connection: NetworkConnection) -> URL? {
+        // The device name plays no part in the check.
+        ClientConfiguration(controlURL: connection.controlURL, hostname: "device").trustedAuthenticationURL(connection.status.authURL)
+    }
+
+    /// This device's name on a network of the running connection.
+    func hostname(on controlURL: String) -> String {
+        profileNetworks.first { $0.controlURL == controlURL }?.hostname ?? configuration.hostname
+    }
+
+    /// One network's part of the status title.
+    func statusTitle(of controlURL: String) -> String {
+        guard let connection = connection(controlURL) else { return "Connecting" }
+        if connection.status.engineRunning { return status == .connected ? "Connected" : "Connecting" }
+        if trustedSignIn(connection) != nil { return "Sign in required" }
+        if connection.status.backendState == "Stopped", connection.status.error?.isEmpty == false { return "Trying again" }
+        return "Connecting"
     }
     var statusTitle: String {
         if connected { return "Connected" }
@@ -68,13 +118,22 @@ final class TunnelController: ObservableObject {
         }
     }
 
-    /// The coordinator of the running connection, as the VPN profile records it.
-    var currentControlURL: String? { profileConfiguration?.controlURL }
+    /// How many networks a device is connected to at the same time.
+    static var limitMessage: String {
+        #if os(iOS)
+        return "This device can be connected to \(ClientConfiguration.connectedLimit) networks at the same time. Leave one first."
+        #else
+        return "This Mac can be connected to \(ClientConfiguration.connectedLimit) networks at the same time. Leave one first."
+        #endif
+    }
 
     init(store: ConfigurationStore = ConfigurationStore()) {
         self.store = store
         configuration = store.load()
         savedNetworks = store.loadNetworks()
+        // What Covee remembered about devices before it kept that per network
+        // belongs to the network used last.
+        RemoteAccessStore().adoptEarlierRecords(for: (try? configuration.validated())?.controlURL ?? "")
         observer = NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.refreshStatus() }
         }
@@ -93,17 +152,38 @@ final class TunnelController: ObservableObject {
         polling?.cancel()
     }
 
+    /// Connects to the network in the form: a device's first network.
     func connect(authKey: String) async {
+        await start([configuration], authKey: authKey)
+    }
+
+    /// Connects again to the networks of the last connection.
+    func reconnect() async {
+        let last = profileNetworks.map { network in
+            ClientConfiguration(controlURL: network.controlURL, hostname: savedNetworks.hostname(for: network.controlURL) ?? network.hostname)
+        }
+        await start(last.isEmpty ? [configuration] : last, authKey: "")
+    }
+
+    /// Starts the tunnel with these networks. An enrollment key is for the
+    /// first of them.
+    private func start(_ networks: [ClientConfiguration], authKey: String) async {
         guard !isBusy, !active else { return }
         isBusy = true
         errorMessage = nil
         operationMessage = nil
         defer { isBusy = false }
         do {
-            let checked = try configuration.validated()
+            var checked: [ClientConfiguration] = []
+            for var network in networks.prefix(ClientConfiguration.connectedLimit) {
+                network.acceptRoutes = configuration.acceptRoutes
+                let valid = try network.validated()
+                if !checked.contains(where: { $0.controlURL == valid.controlURL }) { checked.append(valid) }
+            }
+            guard let first = checked.first else { throw ClientValidationError.invalidCoordinator }
             let key = try EnrollmentKey.validated(authKey)
-            configuration = checked
-            try store.save(checked)
+            configuration = first
+            try store.save(first)
             #if os(macOS)
             operationMessage = "Starting the Covee network extension."
             try await extensionActivator.activate(identifier: Self.providerIdentifier) { [weak self] in
@@ -124,8 +204,8 @@ final class TunnelController: ObservableObject {
             disconnectRequested = false
             let tunnelProtocol = NETunnelProviderProtocol()
             tunnelProtocol.providerBundleIdentifier = Self.providerIdentifier
-            tunnelProtocol.serverAddress = checked.controlURL
-            tunnelProtocol.providerConfiguration = checked.providerConfiguration
+            tunnelProtocol.serverAddress = first.controlURL
+            tunnelProtocol.providerConfiguration = ClientConfiguration.providerConfiguration(checked)
             chosen.protocolConfiguration = tunnelProtocol
             chosen.localizedDescription = "Covee"
             chosen.isEnabled = true
@@ -138,7 +218,10 @@ final class TunnelController: ObservableObject {
             replaceManager(chosen)
             // Enrollment credentials are transient start options only. Do not add them to settings or protocolConfiguration.
             var options: [String: NSObject] = [Self.startedByAppOption: NSNumber(value: true)]
-            if !key.isEmpty { options["authKey"] = key as NSString }
+            if !key.isEmpty {
+                options["authKey"] = key as NSString
+                options[Self.authKeyNetworkOption] = first.controlURL as NSString
+            }
             try chosen.connection.startVPNTunnel(options: options)
             operationMessage = nil
             await refreshStatus()
@@ -156,7 +239,9 @@ final class TunnelController: ObservableObject {
     /// that follows the sign-in turns it on again.
     private func matchOnDemandToConnection() async {
         guard !changingOnDemand, !disconnectRequested, let manager else { return }
-        let signingIn = authenticationURL != nil
+        // A sign-in one network waits for holds nothing back while another
+        // network is connected.
+        let signingIn = authenticationURL != nil && !providerStatus.engineRunning
         guard signingIn ? manager.isOnDemandEnabled : (connected && !manager.isOnDemandEnabled && !onDemandTried) else { return }
         changingOnDemand = true
         defer { changingOnDemand = false }
@@ -215,31 +300,111 @@ final class TunnelController: ObservableObject {
         setStatusWarning(nil)
     }
 
-    /// Connects to a saved network, leaving the current one first.
+    /// Connects to a saved network as well as those already connected.
     func connect(to network: SavedNetworks.Network) async {
         await connect(controlURL: network.controlURL, hostname: network.hostname, authKey: "")
     }
 
-    /// Connects to a network by its address, leaving the current one first.
-    /// The caller has checked the address, name and key, so a mistake never
-    /// costs the running connection.
+    /// Connects to a network by its address: as well as those connected, or
+    /// as the only one when none is. The caller has checked the address, name
+    /// and key.
     func connect(controlURL: String, hostname: String, authKey: String) async {
         guard !isBusy else { return }
-        if active {
-            await disconnect()
-            // The system refuses a new start until the old connection has stopped.
-            for _ in 0..<80 where active {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                await refreshStatus()
-            }
-            guard !active else {
-                errorMessage = "Covee could not leave the current network. Try again."
+        let network = ClientConfiguration(controlURL: controlURL, hostname: hostname, acceptRoutes: configuration.acceptRoutes)
+        guard active else {
+            await start([network], authKey: authKey)
+            return
+        }
+        if providerStatus != .empty, providerStatus.connections == nil {
+            // An extension from before Covee connected to several networks is
+            // still running: leave its network and start again with this one.
+            await switchTo(network, authKey: authKey)
+            return
+        }
+        await add(network, authKey: authKey)
+    }
+
+    /// Adds a network to the running connection.
+    private func add(_ network: ClientConfiguration, authKey: String) async {
+        errorMessage = nil
+        do {
+            let checked = try network.validated()
+            let key = try EnrollmentKey.validated(authKey)
+            let carried = profileNetworks
+            guard !carried.contains(where: { $0.controlURL == checked.controlURL }) else { return }
+            guard carried.count < ClientConfiguration.connectedLimit else {
+                errorMessage = Self.limitMessage
                 return
             }
+            isBusy = true
+            defer { isBusy = false }
+            // The key goes to the extension for this one connection; it is in no setting.
+            var request: [String: Any] = ["command": "connect", "controlURL": checked.controlURL,
+                                          "hostname": checked.hostname, "acceptRoutes": checked.acceptRoutes]
+            if !key.isEmpty { request["authKey"] = key }
+            let host = URLComponents(string: checked.controlURL)?.host ?? checked.controlURL
+            guard await ask(request, failure: "Covee could not connect to \(host)") else { return }
+            // From here the profile lists it, so that it comes back with the others.
+            try await saveProfile(carried + [checked])
+            configuration.controlURL = checked.controlURL
+            configuration.hostname = checked.hostname
+            try store.save(configuration)
+            await refreshStatus()
+        } catch {
+            errorMessage = "Could not connect: \(error.localizedDescription)"
         }
-        configuration.controlURL = controlURL
-        configuration.hostname = hostname
-        await connect(authKey: authKey)
+    }
+
+    /// Leaves one network; the others stay connected. Leaving the only one
+    /// disconnects.
+    func leave(_ controlURL: String) async {
+        guard !isBusy, active else { return }
+        let carried = profileNetworks
+        guard carried.contains(where: { $0.controlURL == controlURL }) else { return }
+        guard carried.count > 1 else {
+            await disconnect()
+            return
+        }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            // The profile first: a connection the system starts again meanwhile
+            // starts without this network.
+            try await saveProfile(carried.filter { $0.controlURL != controlURL })
+        } catch {
+            errorMessage = "Covee could not leave the network: \(error.localizedDescription)"
+            return
+        }
+        let host = URLComponents(string: controlURL)?.host ?? controlURL
+        _ = await ask(["command": "disconnect", "controlURL": controlURL], failure: "Covee could not leave \(host)")
+        await refreshStatus()
+    }
+
+    /// Leaves the running network and starts again with another one.
+    private func switchTo(_ network: ClientConfiguration, authKey: String) async {
+        await disconnect()
+        // The system refuses a new start until the old connection has stopped.
+        for _ in 0..<80 where active {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            await refreshStatus()
+        }
+        guard !active else {
+            errorMessage = "Covee could not leave the current network. Try again."
+            return
+        }
+        await start([network], authKey: authKey)
+    }
+
+    /// Records the networks the running connection has in the VPN profile,
+    /// which starts them again with the connection.
+    private func saveProfile(_ networks: [ClientConfiguration]) async throws {
+        guard let manager, let tunnelProtocol = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              !networks.isEmpty else { return }
+        tunnelProtocol.providerConfiguration = ClientConfiguration.providerConfiguration(networks)
+        manager.protocolConfiguration = tunnelProtocol
+        try await Self.save(manager)
+        objectWillChange.send()
     }
 
     /// Removes a network from the list; connecting to its address adds it again.
@@ -248,8 +413,11 @@ final class TunnelController: ObservableObject {
         store.saveNetworks(savedNetworks)
     }
 
-    /// The networks to show, including one that has not connected yet.
-    var listedNetworks: [SavedNetworks.Network] { savedNetworks.including(profileConfiguration ?? configuration) }
+    /// The networks to show, including those that have not connected yet.
+    var listedNetworks: [SavedNetworks.Network] {
+        let inUse = profileNetworks
+        return savedNetworks.including(inUse.isEmpty ? [configuration] : inUse)
+    }
 
     /// Changes the device name a network connects with, from its next connection.
     func setHostname(_ hostname: String, for network: SavedNetworks.Network) throws {
@@ -261,12 +429,18 @@ final class TunnelController: ObservableObject {
         }
     }
 
-    /// Records the running network first in the list, with those the extension
-    /// has a saved sign-in for, once its status shows them.
+    /// Records the connected networks first in the list, with those the
+    /// extension has a saved sign-in for, once its status shows them.
     private func noteNetworks() {
         var updated = savedNetworks
-        if status == .connected, providerStatus.engineRunning, let current = profileConfiguration {
-            updated.remember(current, suffix: providerStatus.magicDNSSuffix)
+        if status == .connected {
+            let carried = profileNetworks
+            // The last remembered comes first, so the list keeps the connection's order.
+            for connection in connections.running.reversed() {
+                let current = carried.first { $0.controlURL == connection.controlURL }
+                    ?? ClientConfiguration(controlURL: connection.controlURL, hostname: configuration.hostname)
+                updated.remember(current, suffix: connection.status.magicDNSSuffix)
+            }
         }
         if let known = providerStatus.networks {
             updated.add(known, hostname: (profileConfiguration ?? configuration).hostname)
@@ -276,10 +450,11 @@ final class TunnelController: ObservableObject {
         store.saveNetworks(updated)
     }
 
-    /// Sends this device's internet traffic through a peer's exit node, or
-    /// directly when id is nil.
-    func setExitNode(id: String?, allowLAN: Bool) async {
-        await exitNodeRequest(["command": "setExitNode", "id": id ?? "", "allowLAN": allowLAN], failure: "The exit node could not be changed")
+    /// Sends this device's internet traffic through an exit node of the
+    /// network, or directly when id is nil. A device uses one exit node:
+    /// choosing one ends the use of another network's.
+    func setExitNode(id: String?, allowLAN: Bool, network: String) async {
+        await exitNodeRequest(["command": "setExitNode", "id": id ?? "", "allowLAN": allowLAN], network: network, failure: "The exit node could not be changed")
     }
 
     /// Whether this device uses the network gateway's routes: what the running
@@ -289,40 +464,56 @@ final class TunnelController: ObservableObject {
         return configuration.acceptRoutes
     }
 
-    /// Turns the use of the network gateway's routes (and other devices' local
-    /// networks) on or off: saved for the next connection, and applied at once
-    /// while connected.
+    /// Turns the use of the networks' gateway routes (and other devices' local
+    /// networks) on or off, for every network: saved for the next connection,
+    /// and applied at once while connected.
     func setAcceptRoutes(_ accept: Bool) async {
         configuration.acceptRoutes = accept
         do {
             try store.save(configuration)
-            if let manager, let tunnelProtocol = manager.protocolConfiguration as? NETunnelProviderProtocol,
-               var saved = profileConfiguration {
-                saved.acceptRoutes = accept
-                tunnelProtocol.providerConfiguration = saved.providerConfiguration
-                manager.protocolConfiguration = tunnelProtocol
-                try await Self.save(manager)
-            }
+            try await saveProfile(profileNetworks.map { network in
+                var changed = network
+                changed.acceptRoutes = accept
+                return changed
+            })
         } catch {
             errorMessage = error.localizedDescription
             return
         }
         if connected {
-            await exitNodeRequest(["command": "setAcceptRoutes", "accept": accept], failure: "The gateway setting could not be changed")
+            for connection in connections {
+                await exitNodeRequest(["command": "setAcceptRoutes", "accept": accept], network: connection.controlURL, failure: "The gateway setting could not be changed")
+            }
         }
     }
 
     /// Offers this Mac to the network as an exit node, or stops offering it.
-    func setOfferExitNode(_ offer: Bool) async {
-        await exitNodeRequest(["command": "setOfferExitNode", "offer": offer], failure: "The exit node offer could not be changed")
+    func setOfferExitNode(_ offer: Bool, network: String) async {
+        await exitNodeRequest(["command": "setOfferExitNode", "offer": offer], network: network, failure: "The exit node offer could not be changed")
     }
 
-    private func exitNodeRequest(_ request: [String: Any], failure: String) async {
-        guard connected, !changingExitNode, let session = manager?.connection as? NETunnelProviderSession,
-              let message = try? JSONSerialization.data(withJSONObject: request) else { return }
+    /// One setting of one network, while connected.
+    private func exitNodeRequest(_ request: [String: Any], network: String, failure: String) async {
+        guard connected, !changingExitNode else { return }
         changingExitNode = true
         errorMessage = nil
         defer { changingExitNode = false }
+        var named = request
+        // An extension from before Covee connected to several networks has
+        // one network and takes no name for it.
+        if providerStatus.connections != nil { named["network"] = network }
+        _ = await ask(named, failure: failure)
+        await refreshStatus()
+    }
+
+    /// Asks the network extension to do something and reports whether it
+    /// did. What it refuses, and why, goes to errorMessage.
+    private func ask(_ request: [String: Any], failure: String) async -> Bool {
+        guard let session = manager?.connection as? NETunnelProviderSession,
+              let message = try? JSONSerialization.data(withJSONObject: request) else {
+            errorMessage = failure + "."
+            return false
+        }
         do {
             let response: Data? = try await withCheckedThrowingContinuation { continuation in
                 let reply = ProviderReply(continuation)
@@ -335,13 +526,12 @@ final class TunnelController: ObservableObject {
                 } catch { reply.finish(.failure(error)) }
             }
             let answer = response.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            if answer?["ok"] as? Bool != true {
-                errorMessage = (answer?["error"] as? String) ?? failure + "."
-            }
+            if answer?["ok"] as? Bool == true { return true }
+            errorMessage = (answer?["error"] as? String) ?? failure + "."
         } catch {
             errorMessage = failure + ": the network extension did not answer."
         }
-        await refreshStatus()
+        return false
     }
 
     func refreshStatus() async {
@@ -394,8 +584,8 @@ final class TunnelController: ObservableObject {
             failedStatusReplies = 0
             noteNetworks()
             await matchOnDemandToConnection()
-            if providerStatus.authURL != nil, authenticationURL == nil {
-                setStatusWarning("The coordinator returned a sign-in address outside its HTTPS origin. Check the coordinator’s public URL configuration.")
+            if let odd = connections.first(where: { $0.status.authURL?.isEmpty == false && trustedSignIn($0) == nil }) {
+                setStatusWarning("The coordinator \(odd.host) returned a sign-in address outside its HTTPS origin. Check the coordinator’s public URL configuration.")
             } else {
                 setStatusWarning(providerStatus.error.flatMap { $0.isEmpty ? nil : $0 })
             }

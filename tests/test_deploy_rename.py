@@ -47,7 +47,7 @@ class RenameTests(unittest.TestCase):
         cls.new_control_only = two_name_certificate(certs, "new-control", "covee.example.org")
         deploy.write_private(cls.base / "google-secret", "private-google-secret")
         cls.raw = {"control_host": "control.covee.io", "admin_host": "localhost", "dns_base_domain": "mesh.covee.io",
-                   "console_in_network": True,
+                   "console_in_network": True, "address_range": {"v4": "100.72.16.0/20", "v6": "fd7a:115c:a1e0:1f2e::/64"},
                    "tls": {"control_cert_file": str(cls.old[0]), "control_key_file": str(cls.old[1])},
                    "dns": {"extra_records": [{"name": "nas.mesh.covee.io", "type": "A", "value": "100.64.0.9"}]},
                    "identity": {"providers": [{"id": "google", "kind": "google", "client_id": "google-id.apps.googleusercontent.com",
@@ -100,6 +100,9 @@ class RenameTests(unittest.TestCase):
         self.assertEqual(headscale["server_url"], "https://covee.example.org")
         self.assertEqual(headscale["dns"]["base_domain"], "home.example.org")
         self.assertEqual(headscale["oidc"]["issuer"], NEW_ISSUER)
+        # Devices keep their addresses: the network's own range moves with it.
+        self.assertEqual(spec["address_range"], {"v4": "100.72.16.0/20", "v6": "fd7a:115c:a1e0:1f2e::/64"})
+        self.assertEqual(headscale["prefixes"], {"v4": "100.72.16.0/20", "v6": "fd7a:115c:a1e0:1f2e::/64", "allocation": "sequential"})
         identity = deploy.load_json(directory / "identity.json")
         self.assertEqual(identity["issuer"], NEW_ISSUER)
         clients = {c["kind"]: c for c in identity["clients"]}

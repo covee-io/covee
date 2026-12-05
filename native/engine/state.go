@@ -54,7 +54,26 @@ func (s *keychainStore) ReadState(id ipn.StateKey) ([]byte, error) {
 	return slices.Clone(value), nil
 }
 
-func (s *keychainStore) WriteState(id ipn.StateKey, value []byte) (err error) {
+func (s *keychainStore) WriteState(id ipn.StateKey, value []byte) error {
+	return s.writeAll(map[string][]byte{string(id): value})
+}
+
+// names lists the entries whose name satisfies keep.
+func (s *keychainStore) names(keep func(string) bool) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for name := range s.state {
+		if keep(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// writeAll saves several entries in one durable write; a nil value removes
+// its entry.
+func (s *keychainStore) writeAll(entries map[string][]byte) (err error) {
 	s.mu.Lock()
 	defer func() {
 		if err != nil && s.onFailure != nil {
@@ -68,14 +87,16 @@ func (s *keychainStore) WriteState(id ipn.StateKey, value []byte) (err error) {
 	if s.failed {
 		return errors.New("durable state persistence failed")
 	}
-	if len(id) > 1024 {
-		return errors.New("state name is too long")
-	}
 	next := maps.Clone(s.state)
-	if value == nil {
-		delete(next, string(id))
-	} else {
-		next[string(id)] = slices.Clone(value)
+	for id, value := range entries {
+		if len(id) > 1024 {
+			return errors.New("state name is too long")
+		}
+		if value == nil {
+			delete(next, id)
+		} else {
+			next[id] = slices.Clone(value)
+		}
 	}
 	raw, err := json.Marshal(next)
 	if err != nil || len(raw) > maxStateBytes {

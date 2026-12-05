@@ -9,7 +9,14 @@ Every device needs the network's address, such as `https://covee.example.com`, a
 3. The first time, macOS asks you to allow Covee's network extension, in System Settings → General → Login Items & Extensions → Network Extensions, and to add a VPN configuration. Allow both.
 4. Covee shows **Complete sign in**. Click **Open coordinator sign in**, sign in on the network's page in your browser, and return to Covee: the Mac is connected.
 
-Covee remembers each network it connects to, and connects to one at a time. To move to another, click it under **Your networks** on the Network page, or choose **Switch network** in the menu bar. To join a new one, click **Add network**, on the Network page or in the menu bar. A network you have used before needs no new sign-in. Control-click a network to change this device's name on it, or to forget it.
+Covee remembers each network it connects to, and can be connected to several at the same time. Under **Your networks** on the Network page, click **Connect** beside a network to connect to it as well, and **Leave** to leave it while the others stay connected; the menu bar has the same under **Networks**. To join a new one, click **Add network**, on the Network page or in the menu bar. A network you have used before needs no new sign-in. Control-click a network you are not connected to, to change this device's name on it or to forget it.
+
+While a Mac is connected to several networks (up to eight):
+
+- **Devices** lists each network's devices under the network's name, and every device's name works as always.
+- The Mac uses one exit node, chosen among those of all its networks. Choosing one ends the use of another network's.
+- When two networks lead to the same private range, through their gateways or a shared local network, the network connected first is used for it.
+- Two networks can use the same address for different devices; networks set up before `covee setup` gave each network its own address range do. Covee then reaches the device of the network connected later at another address, shown under **Devices**. Use the device's name and the address never matters.
 
 Covee also lives in the menu bar. From there you can disconnect, see the other devices and copy their addresses, choose an exit node, and turn the network gateway's routes on or off (**Use the network's gateway**). Covee is in the Dock only while one of its windows is open. Closing or quitting Covee leaves the Mac connected, and if the connection stops for any other reason, it starts again by itself; choose **Disconnect** to leave the network. Requires macOS 15 or later on Apple silicon.
 

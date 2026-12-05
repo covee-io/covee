@@ -31,6 +31,12 @@ int covee_set_offer_exit_node(int64_t h, const char *request, char *message, int
 int covee_set_accept_routes(int64_t h, const char *request, char *message, int capacity) {
     return GoCoveeSetAcceptRoutes(h, (char *)request, message, capacity);
 }
+int covee_connect(int64_t h, const char *request, char *message, int capacity) {
+    return GoCoveeConnect(h, (char *)request, message, capacity);
+}
+int covee_disconnect(int64_t h, const char *request, char *message, int capacity) {
+    return GoCoveeDisconnect(h, (char *)request, message, capacity);
+}
 int covee_stop(int64_t h) { return GoCoveeStop(h); }
 int covee_destroy(int64_t h) { return GoCoveeDestroy(h); }
 int covee_last_error(int64_t h, char *p, int n) {

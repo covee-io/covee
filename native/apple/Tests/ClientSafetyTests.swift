@@ -202,6 +202,100 @@ final class ClientSafetyTests: XCTestCase {
         XCTAssertEqual(store.loadNetworks(), saved)
     }
 
+    func testTheVPNProfileListsEveryNetworkAndStillReadsAsOneForAnOlderCovee() throws {
+        let home = ClientConfiguration(controlURL: "https://control.example.com", hostname: "mac")
+        var office = ClientConfiguration(controlURL: "https://office.example.org", hostname: "work-mac")
+        office.acceptRoutes = false
+        let stored = ClientConfiguration.providerConfiguration([home, office])
+        XCTAssertEqual(stored["controlURL"] as? String, "https://control.example.com", "the first network, where an older Covee reads it")
+        XCTAssertEqual(stored["hostname"] as? String, "mac")
+        let listed = try XCTUnwrap(stored["networks"] as? [[String: Any]])
+        XCTAssertEqual(listed.count, 2)
+        for item in listed { XCTAssertEqual(Set(item.keys), Set(["controlURL", "hostname", "acceptRoutes"]), "nothing secret is stored") }
+        XCTAssertEqual(ClientConfiguration.networks(in: stored), [home, office])
+
+        // A profile saved before Covee connected to several networks.
+        XCTAssertEqual(ClientConfiguration.networks(in: home.providerConfiguration), [home])
+        XCTAssertEqual(ClientConfiguration.networks(in: ["controlURL": "https://control.example.com", "hostname": "mac"]), [home], "routes are used unless turned off")
+        XCTAssertEqual(ClientConfiguration.networks(in: [:]), [])
+        // What is not valid is left out, and a network listed twice counts once.
+        let odd: [String: Any] = ["networks": [home.providerConfiguration, ["controlURL": "http://insecure.example.net", "hostname": "mac"],
+                                               ["controlURL": "https://CONTROL.example.com/", "hostname": "other"], office.providerConfiguration]]
+        XCTAssertEqual(ClientConfiguration.networks(in: odd), [home, office])
+        XCTAssertTrue((2...8).contains(ClientConfiguration.connectedLimit))
+    }
+
+    func testEachConnectedNetworkHasItsOwnStatus() throws {
+        let status = try JSONDecoder().decode(ProviderStatus.self, from: Data(#"""
+        {"backendState":"Running","ips":["100.64.0.2"],"peers":[],"authURL":"https://office.example.org/register/abc","acceptRoutes":true,
+         "exitNodeID":"7","exitNodeAllowLANAccess":true,"connections":[
+          {"controlURL":"https://control.example.com","backendState":"Running","ips":["100.64.0.2"],"magicDNSSuffix":"home.example.com","acceptRoutes":true,
+           "exitNodeID":"","offersExitNode":true,"exitNodeApproved":false,"peers":[
+            {"id":"1","name":"console.home.example.com.","ips":["100.64.0.1"],"online":true},
+            {"id":"7","name":"attic.home.example.com.","ips":["100.64.0.7"],"online":true,"exitNodeOption":true}]},
+          {"controlURL":"https://office.example.org","backendState":"Running","ips":["100.64.0.9"],"magicDNSSuffix":"office.example.org","standIns":true,
+           "exitNodeID":"7","exitNodeAllowLANAccess":true,"peers":[
+            {"id":"1","name":"build.office.example.org.","ips":["100.114.0.1","fd7a:115c:a1e2::1"],"networkIPs":["100.64.0.1","fd7a:115c:a1e0::1"],"online":true},
+            {"id":"7","name":"edge.office.example.org.","ips":["100.64.0.30"],"online":false,"exitNodeOption":true,"exitNode":true}]},
+          {"controlURL":"https://lab.example.net","backendState":"NeedsLogin","ips":[],"peers":[],"authURL":"https://lab.example.net/register/xyz"}]}
+        """#.utf8))
+        let connections = status.links(to: "https://ignored.example.com")
+        XCTAssertEqual(connections.map(\.host), ["control.example.com", "office.example.org", "lab.example.net"])
+        XCTAssertEqual(connections.running.map(\.host), ["control.example.com", "office.example.org"], "a network waiting for its sign-in is not connected")
+        XCTAssertEqual(connections[0].status.consoleURL?.absoluteString, "https://console.home.example.com/")
+        XCTAssertNil(connections[1].status.consoleURL)
+        XCTAssertNil(connections[0].standIns)
+        XCTAssertEqual(connections[1].standIns, true)
+        let build = try XCTUnwrap(connections[1].status.peers.first)
+        XCTAssertEqual(build.ips.first, "100.114.0.1", "the address this device uses")
+        XCTAssertEqual(build.networkIPs, ["100.64.0.1", "fd7a:115c:a1e0::1"], "the device's own address in its network")
+        XCTAssertNil(connections[0].status.peers.first?.networkIPs)
+        XCTAssertEqual(connections[2].status.authURL, "https://lab.example.net/register/xyz")
+
+        // One exit node for the device, among those of every connected network.
+        let choices = connections.running.exitNodeChoices
+        XCTAssertEqual(choices.map(\.label), ["attic · control.example.com", "edge · office.example.org"])
+        XCTAssertEqual(Set(choices.map(\.id)).count, 2, "two networks number their devices alike")
+        XCTAssertEqual(connections.exitNodeInUse?.network.host, "office.example.org")
+        XCTAssertEqual(connections.exitNodeInUse?.id, "7")
+        XCTAssertEqual(connections.exitNodeInUse.map { ExitNodeChoice.id(network: $0.network.controlURL, peer: $0.id) }, choices.last?.id)
+        XCTAssertTrue(connections.offeringExitNode)
+        XCTAssertFalse(status.servesAsExitNode, "offered to one network, approved in none")
+        XCTAssertTrue(connections[0].status.exitNodeOfferExplanation(usingExitNode: true).contains("Waiting for approval"))
+        XCTAssertTrue(connections[1].status.exitNodeOfferExplanation(usingExitNode: true).contains("Stop using an exit node"), "another network's exit node counts")
+        XCTAssertEqual([connections[0]].exitNodeChoices.map(\.label), ["attic"], "one network needs no network name")
+
+        // The connections survive being written and read again.
+        XCTAssertEqual(try JSONDecoder().decode(ProviderStatus.self, from: JSONEncoder().encode(status)), status)
+    }
+
+    func testAnExtensionThatReportsNoConnectionsIsOneNetwork() throws {
+        let older = try JSONDecoder().decode(ProviderStatus.self, from: Data(#"{"backendState":"Running","ips":["100.64.0.2"],"offersExitNode":true,"exitNodeApproved":true,"peers":[{"id":"n1","name":"mac.mesh.example.com.","ips":["100.64.0.5"],"online":true}]}"#.utf8))
+        XCTAssertNil(older.connections)
+        let connections = older.links(to: "https://control.example.com")
+        XCTAssertEqual(connections.map(\.controlURL), ["https://control.example.com"])
+        XCTAssertEqual(connections.first?.status.peers.map(\.id), ["n1"])
+        XCTAssertTrue(older.servesAsExitNode)
+        XCTAssertEqual(older.links(to: nil), [], "without the profile's coordinator there is nothing to name")
+        XCTAssertEqual(ProviderStatus.empty.links(to: "https://control.example.com"), [], "nothing runs")
+        let none = try JSONDecoder().decode(ProviderStatus.self, from: Data(#"{"backendState":"Stopped","ips":[],"peers":[],"connections":[]}"#.utf8))
+        XCTAssertEqual(none.links(to: "https://control.example.com"), [], "an extension that reports connections is taken at its word")
+    }
+
+    func testEveryNetworkInUseThatHasNotConnectedYetIsListed() throws {
+        var saved = SavedNetworks()
+        saved.remember(ClientConfiguration(controlURL: "https://control.example.com", hostname: "mac"), suffix: nil)
+        let listed = saved.including([ClientConfiguration(controlURL: "https://control.example.com", hostname: "mac"),
+                                      ClientConfiguration(controlURL: "https://office.example.org", hostname: "work-mac"),
+                                      ClientConfiguration(controlURL: "https://Office.Example.org/", hostname: "again"),
+                                      ClientConfiguration(controlURL: "https://lab.example.net", hostname: "mac")])
+        XCTAssertEqual(listed.map(\.host), ["office.example.org", "lab.example.net", "control.example.com"])
+        XCTAssertEqual(listed.first?.hostname, "work-mac")
+        XCTAssertEqual(saved.networks.count, 1, "listing saves nothing")
+        XCTAssertEqual(saved.hostname(for: "https://control.example.com"), "mac")
+        XCTAssertNil(saved.hostname(for: "https://office.example.org"))
+    }
+
     func testConnectionHistoryDecodesAndOlderExtensionsStillDecode() throws {
         let older = try JSONDecoder().decode(ProviderStatus.self, from: Data(#"{"backendState":"Running","ips":[],"peers":[]}"#.utf8))
         XCTAssertNil(older.history)

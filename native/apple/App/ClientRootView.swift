@@ -106,7 +106,7 @@ private struct NetworkView: View {
                 }
                 HStack {
                     if controller.active {
-                        Button("Disconnect", systemImage: "stop.circle") { Task { await controller.disconnect() } }
+                        Button(controller.connections.count > 1 ? "Disconnect from all" : "Disconnect", systemImage: "stop.circle") { Task { await controller.disconnect() } }
                             .buttonStyle(.bordered).disabled(controller.isBusy)
                     } else if firstNetwork {
                         Button("Connect", systemImage: "arrow.right.circle") { startConnection() }
@@ -114,36 +114,45 @@ private struct NetworkView: View {
                     }
                     if controller.isBusy { ProgressView().controlSize(.small).accessibilityLabel("Preparing connection") }
                 }.controlSize(.large)
-                if let authenticationURL = controller.authenticationURL {
+                let several = controller.connections.count > 1
+                ForEach(controller.signIns) { signIn in
                     GroupBox {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label("Complete sign in", systemImage: "person.crop.circle.badge.checkmark").font(.headline)
+                            Label(several ? "Complete sign in to \(signIn.network.host)" : "Complete sign in", systemImage: "person.crop.circle.badge.checkmark").font(.headline)
                             Text("Your coordinator needs you to approve this device. Return here after signing in.")
                                 .foregroundStyle(.secondary)
-                            Link("Open coordinator sign in", destination: authenticationURL).buttonStyle(.borderedProminent).controlSize(.large)
+                            Link("Open coordinator sign in", destination: signIn.url).buttonStyle(.borderedProminent).controlSize(.large)
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
                     }
                 }
                 OperationFeedback(controller: controller)
                 if controller.connected {
-                    GroupBox("This device") {
-                        VStack(alignment: .leading, spacing: 14) {
-                            LabeledContent("Name", value: controller.configuration.hostname)
-                            ForEach(controller.providerStatus.ips, id: \.self) { ip in
-                                LabeledContent("Overlay address") { Text(ip).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
-                            }
-                            LabeledContent("Visible devices", value: "\(controller.providerStatus.peers.count)")
-                        }.padding(8)
+                    ForEach(controller.connections.running) { connection in
+                        GroupBox(several ? "This device on \(connection.host)" : "This device") {
+                            VStack(alignment: .leading, spacing: 14) {
+                                LabeledContent("Name", value: controller.hostname(on: connection.controlURL))
+                                ForEach(connection.status.ips, id: \.self) { ip in
+                                    LabeledContent("Overlay address") { Text(ip).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
+                                }
+                                LabeledContent("Visible devices", value: "\(connection.status.peers.count)")
+                                if connection.standIns == true {
+                                    Text("Some of this network's devices have addresses that another network you are connected to also uses. This device reaches them at other addresses, shown under Devices; their names work as always.")
+                                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.padding(8)
+                        }
                     }
                     ExitNodeSection(controller: controller)
-                    if let console = controller.providerStatus.consoleURL {
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("Manage network", systemImage: "slider.horizontal.3").font(.headline)
-                                Text("Open this network's admin console. Only devices connected to the network can reach it.")
-                                    .foregroundStyle(.secondary)
-                                Link("Manage network", destination: console).buttonStyle(.borderedProminent).controlSize(.large)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                    ForEach(controller.connections.running) { connection in
+                        if let console = connection.status.consoleURL {
+                            GroupBox {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Label(several ? "Manage \(connection.host)" : "Manage network", systemImage: "slider.horizontal.3").font(.headline)
+                                    Text("Open this network's admin console. Only devices connected to the network can reach it.")
+                                        .foregroundStyle(.secondary)
+                                    Link("Manage network", destination: console).buttonStyle(.borderedProminent).controlSize(.large)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                            }
                         }
                     }
                 }
@@ -153,8 +162,13 @@ private struct NetworkView: View {
     }
 
     private var statusDetail: String {
-        let host = (controller.currentControlURL.flatMap { URLComponents(string: $0)?.host }) ?? "your coordinator"
-        if controller.connected { return "Your encrypted network on \(host) is ready." }
+        let connections = controller.connections
+        let host = connections.first?.host ?? "your coordinator"
+        if controller.connected {
+            let running = connections.running
+            if running.count > 1 { return "Your \(running.count) encrypted networks are ready." }
+            return "Your encrypted network on \(running.first?.host ?? host) is ready."
+        }
         if controller.active { return "Waiting for the network extension and \(host)." }
         return firstNetwork ? "Connect this device to your own coordinator." : "Choose a network to connect to."
     }
@@ -165,60 +179,65 @@ private struct NetworkView: View {
     }
 }
 
-/// Every network this device has used: the one in use, and each other one a
-/// tap away. Covee connects to one at a time.
+/// Every network this device has used. It can be connected to several at the
+/// same time: each has its own Connect and Leave.
 private struct NetworksSection: View {
     @ObservedObject var controller: TunnelController
     @ObservedObject var navigation: ClientNavigation
     @State private var editing: SavedNetworks.Network?
-
-    private func inUse(_ network: SavedNetworks.Network) -> Bool {
-        controller.active && network.controlURL == controller.currentControlURL
-    }
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Your networks", systemImage: "list.bullet").font(.headline).padding(.bottom, 6)
                 ForEach(controller.listedNetworks) { network in
-                    Button { Task { await controller.connect(to: network) } } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(network.host).font(.body.weight(.semibold)).foregroundStyle(.primary)
-                                Text([network.suffix, "as " + network.hostname].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            if inUse(network) {
-                                Label(controller.statusTitle, systemImage: controller.connected ? "checkmark.circle.fill" : "clock")
-                                    .font(.caption).foregroundStyle(controller.connected ? Color.green : Color.secondary)
-                            } else {
-                                Image(systemName: "arrow.right.circle").foregroundStyle(Color.accentColor)
+                    let inUse = controller.carries(network.controlURL)
+                    let title = controller.statusTitle(of: network.controlURL)
+                    let running = controller.connection(network.controlURL)?.status.engineRunning == true
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(network.host).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                            Text([network.suffix, "as " + network.hostname].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                            if inUse, !running, let problem = controller.connection(network.controlURL)?.status.error, !problem.isEmpty {
+                                Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
+                        Spacer(minLength: 0)
+                        if inUse {
+                            Label(title, systemImage: running ? "checkmark.circle.fill" : "clock")
+                                .font(.caption).foregroundStyle(running ? Color.green : Color.secondary)
+                            Button("Leave") { Task { await controller.leave(network.controlURL) } }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .accessibilityLabel("Leave \(network.host)")
+                        } else {
+                            Button("Connect") { Task { await controller.connect(to: network) } }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .accessibilityLabel("Connect to \(network.host)")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(controller.isBusy || inUse(network))
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .disabled(controller.isBusy)
                     .contextMenu {
-                        if !inUse(network) {
+                        if !inUse {
                             if controller.savedNetworks.networks.contains(network) {
                                 Button("Change device name", systemImage: "pencil") { editing = network }
                             }
                             Button("Forget", systemImage: "trash", role: .destructive) { controller.forget(network) }
                         }
                     }
-                    .accessibilityLabel(inUse(network) ? "\(network.host), \(controller.statusTitle)" : "Connect to \(network.host)")
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(inUse ? "\(network.host), \(title)" : network.host)
                 }
                 Divider().padding(.vertical, 6)
                 Button("Add network", systemImage: "plus") { navigation.addingNetwork = true }
                     .disabled(controller.isBusy)
                 #if os(macOS)
-                Text("Covee connects to one network at a time. Control-click a network to change this device's name on it, or to forget it.")
+                Text("Covee can be connected to several networks at the same time. Control-click a network you are not connected to, to change this device's name on it or to forget it.")
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 6)
                 #else
-                Text("Covee connects to one network at a time. Touch and hold a network to change this device's name on it, or to forget it.")
+                Text("Covee can be connected to \(ClientConfiguration.connectedLimit) networks at the same time on this device. Touch and hold a network you are not connected to, to change this device's name on it or to forget it.")
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 6)
                 #endif
             }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
@@ -229,8 +248,8 @@ private struct NetworksSection: View {
     }
 }
 
-/// Adds a network and connects to it, leaving the current one only once the
-/// details are right. With editing, changes the device name of a saved network.
+/// Adds a network and connects to it, as well as those already connected.
+/// With editing, changes the device name of a saved network.
 private struct NetworkSheet: View {
     @ObservedObject var controller: TunnelController
     let editing: SavedNetworks.Network?
@@ -248,7 +267,7 @@ private struct NetworkSheet: View {
                 Text("How this device appears on \(editing.host), from the next time it connects.").foregroundStyle(.secondary)
                 ConfigurationFields(hostname: $hostname)
             } else {
-                Text(controller.active ? "Covee leaves the network it's on and connects to this one." : "Enter the address your network's admin gave you.")
+                Text(controller.active ? "Enter the address your network's admin gave you. The networks you are connected to stay connected." : "Enter the address your network's admin gave you.")
                     .foregroundStyle(.secondary)
                 ConfigurationFields(address: $address, hostname: $hostname, enrollmentKey: $enrollmentKey)
             }
@@ -286,63 +305,79 @@ private struct NetworkSheet: View {
     }
 }
 
+/// The exit node: one for the device, chosen among those of every connected
+/// network.
 private struct ExitNodeSection: View {
     @ObservedObject var controller: TunnelController
 
     var body: some View {
-        let status = controller.providerStatus
-        let choices = status.exitNodeChoices
+        let connections = controller.connections.running
+        let choices = connections.exitNodeChoices
+        let inUse = connections.exitNodeInUse
+        let offering = connections.offeringExitNode
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Exit node", systemImage: "globe").font(.headline)
-                Text(status.currentExitNodeID == nil
+                Text(inUse == nil
                      ? "Internet traffic leaves through this device’s own connection."
                      : "Internet traffic goes through the chosen device. Covee devices stay reachable.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Picker("Exit node", selection: selection) {
                         Text("None").tag("")
-                        ForEach(choices) { peer in
-                            Text(peer.online ? peer.displayName : "\(peer.displayName) (offline)").tag(peer.id)
+                        ForEach(choices) { choice in
+                            Text(choice.peer.online ? choice.label : "\(choice.label) (offline)").tag(choice.id)
                         }
                     }
-                    .disabled(controller.changingExitNode || status.isOfferingExitNode || (choices.isEmpty && status.currentExitNodeID == nil))
+                    .disabled(controller.changingExitNode || offering || (choices.isEmpty && inUse == nil))
                     if controller.changingExitNode { ProgressView().controlSize(.small).accessibilityLabel("Changing exit node") }
                 }
-                if status.isOfferingExitNode {
+                if offering {
                     Text("This Mac is an exit node for other devices, so it cannot use another one.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else if choices.isEmpty {
-                    Text("No device in this network offers an exit node. An admin approves exit nodes in the admin console.")
+                    Text(connections.count > 1 ? "No device in your networks offers an exit node. An admin approves exit nodes in the admin console."
+                                               : "No device in this network offers an exit node. An admin approves exit nodes in the admin console.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Toggle("Allow local network access", isOn: allowLAN)
-                    .disabled(controller.changingExitNode || status.currentExitNodeID == nil)
+                    .disabled(controller.changingExitNode || inUse == nil)
                 Text("While using an exit node, keep reaching printers and other devices on this device’s local network.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 #if os(macOS)
-                Divider()
-                Toggle("Offer this Mac as an exit node", isOn: Binding(get: { controller.providerStatus.isOfferingExitNode }, set: { offer in
-                    Task { await controller.setOfferExitNode(offer) }
-                }))
-                .disabled(controller.changingExitNode || (status.currentExitNodeID != nil && !status.isOfferingExitNode))
-                Text(status.exitNodeOfferExplanation)
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(connections) { connection in
+                    Divider()
+                    Toggle(connections.count > 1 ? "Offer this Mac as an exit node on \(connection.host)" : "Offer this Mac as an exit node",
+                           isOn: Binding(get: { connection.status.isOfferingExitNode }, set: { offer in
+                        Task { await controller.setOfferExitNode(offer, network: connection.controlURL) }
+                    }))
+                    .disabled(controller.changingExitNode || (inUse != nil && !connection.status.isOfferingExitNode))
+                    Text(connection.status.exitNodeOfferExplanation(usingExitNode: inUse != nil))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 #endif
             }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
     }
 
     private var selection: Binding<String> {
-        Binding(get: { controller.providerStatus.currentExitNodeID ?? "" }, set: { id in
-            let allowLAN = controller.providerStatus.allowsLANWithExitNode
-            Task { await controller.setExitNode(id: id.isEmpty ? nil : id, allowLAN: allowLAN) }
+        Binding(get: {
+            controller.connections.exitNodeInUse.map { ExitNodeChoice.id(network: $0.network.controlURL, peer: $0.id) } ?? ""
+        }, set: { id in
+            let connections = controller.connections.running
+            let inUse = connections.exitNodeInUse
+            let allowLAN = inUse?.network.status.allowsLANWithExitNode ?? false
+            if let choice = connections.exitNodeChoices.first(where: { $0.id == id }) {
+                Task { await controller.setExitNode(id: choice.peer.id, allowLAN: allowLAN, network: choice.network) }
+            } else if let inUse {
+                Task { await controller.setExitNode(id: nil, allowLAN: allowLAN, network: inUse.network.controlURL) }
+            }
         })
     }
     private var allowLAN: Binding<Bool> {
-        Binding(get: { controller.providerStatus.allowsLANWithExitNode }, set: { allow in
-            let id = controller.providerStatus.currentExitNodeID
-            Task { await controller.setExitNode(id: id, allowLAN: allow) }
+        Binding(get: { controller.connections.exitNodeInUse?.network.status.allowsLANWithExitNode ?? false }, set: { allow in
+            guard let inUse = controller.connections.exitNodeInUse else { return }
+            Task { await controller.setExitNode(id: inUse.id, allowLAN: allow, network: inUse.network.controlURL) }
         })
     }
 }
@@ -413,7 +448,7 @@ private struct SettingsView: View {
                     Toggle("Use the network’s gateway", isOn: Binding(get: { controller.usesGatewayRoutes }, set: { accept in
                         Task { await controller.setAcceptRoutes(accept) }
                     })).disabled(controller.changingExitNode)
-                    Text("On: reach what your network’s admin sends through its gateway, such as private cloud networks, and local networks other devices share. Off: only the devices in your network. Choose an internet exit node on the Network page while connected.")
+                    Text("On: reach what your network’s admin sends through its gateway, such as private cloud networks, and local networks other devices share. Off: only the devices in your network. The setting is the same for every network you connect to. Choose an internet exit node on the Network page while connected.")
                         .font(.callout).foregroundStyle(.secondary)
                     Text("Covee stays connected. If the connection stops for any reason but Disconnect, it starts again by itself.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -539,18 +574,35 @@ private struct OperationFeedback: View {
 private struct DevicesView: View {
     @ObservedObject var controller: TunnelController
     var body: some View {
+        let networks = controller.connections.running
         Group {
             if !controller.connected {
                 ContentUnavailableView("Connect to see devices", systemImage: "network", description: Text("Devices appear after the network extension has connected to your coordinator."))
-            } else if controller.providerStatus.peers.isEmpty {
+            } else if networks.allSatisfy({ $0.status.peers.isEmpty }) {
                 ContentUnavailableView("No visible devices", systemImage: "desktopcomputer", description: Text("Your coordinator has not shared any other devices with this device."))
             } else {
-                List(controller.providerStatus.peers) { peer in
-                    NavigationLink { DeviceDetailView(peerID: peer.id, controller: controller) } label: { DeviceRow(peer: peer) }
+                List {
+                    ForEach(networks) { network in
+                        // Each network's devices under its name, when there are several.
+                        if networks.count > 1 {
+                            Section(network.host) { rows(network) }
+                        } else {
+                            rows(network)
+                        }
+                    }
                 }
                 .refreshable { await controller.refreshStatus() }
             }
         }.navigationTitle("Devices")
+    }
+
+    @ViewBuilder private func rows(_ network: NetworkConnection) -> some View {
+        if network.status.peers.isEmpty {
+            Text("No visible devices").foregroundStyle(.secondary)
+        }
+        ForEach(network.status.peers) { peer in
+            NavigationLink { DeviceDetailView(network: network.controlURL, peerID: peer.id, controller: controller) } label: { DeviceRow(peer: peer) }
+        }
     }
 }
 

@@ -110,7 +110,7 @@ func (e *engine) rememberCoordinator(lb *ipnlocal.LocalBackend) {
 
 func (e *engine) coordinators() map[ipn.ProfileID]string {
 	known := map[ipn.ProfileID]string{}
-	if raw, err := e.store.ReadState(coordinatorsState); err == nil {
+	if raw, err := e.state.ReadState(coordinatorsState); err == nil {
 		if json.Unmarshal(raw, &known) != nil {
 			return map[ipn.ProfileID]string{}
 		}
@@ -123,7 +123,7 @@ func (e *engine) saveCoordinators(known map[ipn.ProfileID]string) error {
 	if err != nil {
 		return err
 	}
-	return e.store.WriteState(coordinatorsState, raw)
+	return e.state.WriteState(coordinatorsState, raw)
 }
 
 // fetchControlKey reads a coordinator's Noise public key, as the control

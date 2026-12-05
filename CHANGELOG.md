@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 (2026-12-05)
+
+- Covee for Mac and iPhone can be connected to several networks at the same time: up to eight on a Mac, two on an iPhone. Each network under **Your networks** has its own **Connect** and **Leave**, the devices are listed by network, and the device uses one exit node, chosen among those of all its networks. Networks you already use need no new sign-in. Before, connecting to a network left the one in use.
+- When two networks use the same address for different devices, Covee reaches the device of the network connected later at another address, shown in the app, and the device's name works as always.
+- `covee setup` gives every new network its own range of device addresses, shown in the summary and in `covee status`, so a device connected to several networks at once doesn't meet the same address in two of them. Networks you already have keep their addresses, through `covee update` too.
+- What Covee remembers about a device for the terminal and screen sharing (the SSH identity it accepted, user names, a saved screen sharing password) is kept per network. Two networks number their devices alike, so before, a device in one network could be offered what was saved for a device in another. What was saved before stays with the network used last.
+
 ## 0.1.4 (2026-11-20)
 
 - A device whose key expired works again for everyone as soon as you sign it in again. Before, the other devices kept treating it as expired and dropped its traffic until they reconnected, so a gateway, an in-network console or a server could stay out of reach for days after a routine sign-in. `covee update` brings the fix to a network.

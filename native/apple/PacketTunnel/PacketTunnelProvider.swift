@@ -13,6 +13,8 @@ private let signInSeconds: Double = 600
 /// The start option the Covee app sets (TunnelController.startedByAppOption);
 /// other starts are the system reconnecting by itself, or Settings.
 private let startedByAppOption = "coveeStartedByApp"
+/// The network a start's enrollment key is for (TunnelController.authKeyNetworkOption).
+private let authKeyNetworkOption = "authKeyNetwork"
 
 /// Owns the actual engine and raw IP packet bridge. No host routing or DNS is
 /// changed by the engine; Apple applies only the settings acknowledged here.
@@ -36,6 +38,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var stopRequested = false
     private var lifecycleBusy = false
     private var settingsApplier: NetworkSettingsApplier?
+    /// How many networks this start connects: with several, one network's
+    /// problem does not end the start of the others.
+    private var networkCount = 1
     private var generation: UInt64 = 0
     private var latestStatus: [String: Any] = ["backendState": "Stopped", "ips": [String](), "peers": [[String: Any]]()]
     private let history = ConnectionHistory()
@@ -59,26 +64,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             do {
                 guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
                       let stored = proto.providerConfiguration,
-                      let control = stored["controlURL"] as? String,
-                      let url = URLComponents(string: control), url.scheme == "https",
-                      url.host != nil, url.user == nil, url.password == nil,
-                      url.query == nil, url.fragment == nil,
-                      url.path.isEmpty || url.path == "/",
-                      let hostname = stored["hostname"] as? String, !hostname.isEmpty,
-                      hostname.utf8.count <= 100, !hostname.contains("\n") else {
+                      let networks = TunnelNetworks(providerConfiguration: stored) else {
                     throw providerError("A valid HTTPS coordinator and device name are required.")
                 }
                 guard let interfaceName = virtualInterface?.name, !interfaceName.isEmpty else {
                     throw providerError("Apple did not provide a tunnel network interface.")
                 }
-                var configuration: [String: Any] = ["controlURL": control, "hostname": hostname,
-                                                    "tunnelInterfaceName": interfaceName,
-                                                    "acceptRoutes": stored["acceptRoutes"] as? Bool ?? true,
-                                                    "requireNetworkAck": true]
+                var authKey: String?
                 if let key = options?["authKey"] as? String, !key.isEmpty {
                     guard key.utf8.count <= 4096, !key.contains("\n") else { throw providerError("The enrollment key is invalid.") }
-                    configuration["authKey"] = key
+                    authKey = key
                 }
+                let configuration = networks.engineConfiguration(interfaceName: interfaceName, authKey: authKey,
+                                                                 authKeyNetwork: options?[authKeyNetworkOption] as? String)
                 let store = KeychainStateStore()
                 let state = try store.load()
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: configuration), as: UTF8.self)
@@ -103,6 +101,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 networkReady = false
                 engineRunning = false
+                networkCount = networks.networks.count
                 latestStatus = ["backendState": "Starting", "ips": [String](), "peers": [[String: Any]]()]
                 let timeout = DispatchWorkItem { [weak self] in self?.startupTimedOut(created) }
                 deadline = timeout
@@ -142,22 +141,36 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             status["history"] = history.recent(12)
             if let memory = memoryFootprintMB() { status["memoryMB"] = memory }
             completionHandler?(try? JSONSerialization.data(withJSONObject: status))
-        case let .setExitNode(id, allowLAN)?:
-            engineRequest(["id": id, "allowLAN": allowLAN], call: covee_set_exit_node, what: "the exit node could be changed") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
-        case let .setOfferExitNode(offer)?:
-            engineRequest(["offer": offer], call: covee_set_offer_exit_node, what: "the exit node offer could be changed") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
-        case let .setAcceptRoutes(accept)?:
-            engineRequest(["accept": accept], call: covee_set_accept_routes, what: "the gateway setting could be changed") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
+        case let .setExitNode(id, allowLAN, network)?:
+            engineRequest(["id": id, "allowLAN": allowLAN], network: network, call: covee_set_exit_node, what: "the exit node could be changed") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
+        case let .setOfferExitNode(offer, network)?:
+            engineRequest(["offer": offer], network: network, call: covee_set_offer_exit_node, what: "the exit node offer could be changed") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
+        case let .setAcceptRoutes(accept, network)?:
+            engineRequest(["accept": accept], network: network, call: covee_set_accept_routes, what: "the gateway setting could be changed") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
+        case let .connect(added, authKey)?:
+            // The key goes to the engine for this one connection and is kept nowhere.
+            var body = added.request
+            if let authKey { body["authKey"] = authKey }
+            history.note("Connecting to \(Self.host(added.controlURL)) as well.")
+            engineRequest(body, network: nil, call: covee_connect, what: "the network could be connected") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
+        case let .disconnect(controlURL)?:
+            history.note("Leaving \(Self.host(controlURL)); other networks stay connected.")
+            engineRequest(["controlURL": controlURL], network: nil, call: covee_disconnect, what: "the network could be left") { reply in completionHandler?(try? JSONSerialization.data(withJSONObject: reply)) }
         case nil:
             completionHandler?(try? JSONSerialization.data(withJSONObject: ["error": "Unsupported request."]))
         }
     }
 
-    /// Runs one exit-node request against the engine. The engine may wait for
-    /// the resulting network settings, so this runs off the lifecycle and
-    /// app-message queues.
-    private func engineRequest(_ body: [String: Any], call: @escaping (Int64, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int32) -> Int32,
+    /// control.example.com, of https://control.example.com.
+    private static func host(_ controlURL: String) -> String { URLComponents(string: controlURL)?.host ?? "the network" }
+
+    /// Runs one request against the engine, for the network named when one
+    /// is. The engine may wait for the resulting network settings, so this
+    /// runs off the lifecycle and app-message queues.
+    private func engineRequest(_ request: [String: Any], network: String?, call: @escaping (Int64, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int32) -> Int32,
                                what: String, reply: @escaping ([String: Any]) -> Void) {
+        var body = request
+        if let network { body["network"] = network }
         controls.async { [self] in
             lock.lock()
             let current = handle
@@ -296,8 +309,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return false
             }
             let detail = (object["error"] as? String) ?? ""
+            let network = object["network"] as? String
             lock.lock()
-            let starting = startCompletion != nil
+            // With several networks, one network's problem leaves the start
+            // to the others; its status shows the problem.
+            let starting = startCompletion != nil && (network == nil || networkCount <= 1)
             lock.unlock()
             if starting {
                 fail("The networking engine reported an error. Check your coordinator and enrollment status." + (detail.isEmpty ? "" : " (\(detail))"))
@@ -308,7 +324,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // its status shows the problem meanwhile. Stopping here would
             // drop a working connection.
             providerLog.error("engine problem: \(detail, privacy: .public)")
-            history.note("A problem the connection kept running through: " + detail)
+            history.note("A problem " + (network.map { "with \(Self.host($0)) " } ?? "") + "the connection kept running through: " + detail)
         default: break
         }
         return true

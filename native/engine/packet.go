@@ -125,6 +125,9 @@ type packetDevice struct {
 	mtu      int
 	name     string
 	lookups  lookupGuard
+	// toNative, set by a tunnel before the engine starts, readies a packet
+	// from this network for the device, or reports false to drop it.
+	toNative func([]byte) bool
 }
 
 func newPacketDevice() *packetDevice {
@@ -173,7 +176,12 @@ func validIPPacket(p []byte) bool {
 	}
 }
 
-func (t *packetDevice) inject(p []byte) error {
+// inject hands the engine a copy of a packet from the device.
+func (t *packetDevice) inject(p []byte) error { return t.send(p, false) }
+
+// send hands the engine a packet from the device: a copy, or p itself when
+// the caller gives it away.
+func (t *packetDevice) send(p []byte, owned bool) error {
 	if !validIPPacket(p) {
 		return errors.New("invalid IPv4 or IPv6 packet")
 	}
@@ -187,10 +195,13 @@ func (t *packetDevice) inject(p []byte) error {
 		return io.EOF
 	default:
 	}
+	if !owned {
+		p = slices.Clone(p)
+	}
 	select {
 	case <-t.done:
 		return io.EOF
-	case t.outgoing <- slices.Clone(p):
+	case t.outgoing <- p:
 		return nil
 	default:
 		return errQueueFull
@@ -257,10 +268,14 @@ func (t *packetDevice) Write(bufs [][]byte, offset int) (int, error) {
 		if key, ok := lookupKey(packet, false); ok {
 			t.lookups.answered(key)
 		}
+		out := slices.Clone(packet)
+		if t.toNative != nil && !t.toNative(out) {
+			continue
+		}
 		select {
 		case <-t.done:
 			return i, io.EOF
-		case t.incoming <- slices.Clone(packet):
+		case t.incoming <- out:
 		default:
 			// A saturated IP interface drops packets. Never block WireGuard
 			// workers behind a suspended native packet-flow consumer.

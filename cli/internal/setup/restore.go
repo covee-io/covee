@@ -29,6 +29,8 @@ type backupContents struct {
 	DNSBaseDomain string
 	Providers     []map[string]any
 	Grants        int
+	// AddressRange is the network's own address range; nil when it has none.
+	AddressRange *record.AddressRange
 	// ConsoleInNetwork and HostsEnabled change what the certificate must cover.
 	ConsoleInNetwork bool
 	HostsEnabled     bool
@@ -91,7 +93,11 @@ func readBackup(path string, id *age.X25519Identity) (*backupContents, error) {
 			DNSBaseDomain string `json:"dns_base_domain"`
 			Console       bool   `json:"console_in_network"`
 			Hosts         bool   `json:"hosts"`
-			Identity      *struct {
+			AddressRange  *struct {
+				V4 string `json:"v4"`
+				V6 string `json:"v6"`
+			} `json:"address_range"`
+			Identity *struct {
 				Providers []map[string]any `json:"providers"`
 				Grants    []any            `json:"grants"`
 			} `json:"identity"`
@@ -112,6 +118,12 @@ func readBackup(path string, id *age.X25519Identity) (*backupContents, error) {
 	out.ControlHost, out.DNSBaseDomain = meta.Spec.ControlHost, meta.Spec.DNSBaseDomain
 	out.Providers, out.Grants = meta.Spec.Identity.Providers, len(meta.Spec.Identity.Grants)
 	out.ConsoleInNetwork, out.HostsEnabled = meta.Spec.Console, meta.Spec.Hosts
+	if r := meta.Spec.AddressRange; r != nil {
+		if err := checkAddressRange(r.V4, r.V6); err != nil {
+			return nil, fmt.Errorf("the backup's address range: %w", err)
+		}
+		out.AddressRange = &record.AddressRange{V4: r.V4, V6: r.V6}
+	}
 	if out.HostsEnabled && len(bytes.TrimSpace(hostsFile)) > 0 {
 		var err error
 		if out.Hosts, err = hostsFromFile(hostsFile, out.DNSBaseDomain); err != nil {
@@ -146,6 +158,9 @@ func applyBackup(n *record.Network, c *backupContents) error {
 		return fmt.Errorf("the backup's hostname %q: %w", c.ControlHost, err)
 	}
 	n.Hostname, n.DNSBaseDomain = c.ControlHost, c.DNSBaseDomain
+	// The restored coordinator keeps handing out addresses as it did, from
+	// its own range or from the shared ones; the record says which.
+	n.AddressRange = c.AddressRange
 	n.ConsoleInNetwork, n.HostsEnabled, n.Hosts = c.ConsoleInNetwork, c.HostsEnabled, c.Hosts
 	n.Providers, n.SignIn = nil, record.SignIn{}
 	for _, p := range c.Providers {

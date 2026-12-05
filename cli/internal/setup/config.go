@@ -186,6 +186,9 @@ func deploymentConfig(n *record.Network, grants []map[string]any) ([]byte, error
 		"identity": map[string]any{"providers": providers, "grants": grants},
 		"tls":      map[string]any{"control_cert_file": serverSecrets + "/tls/fullchain.pem", "control_key_file": serverSecrets + "/tls/privkey.pem"},
 	}
+	if r := n.AddressRange; r != nil {
+		spec["address_range"] = map[string]any{"v4": r.V4, "v6": r.V6}
+	}
 	if n.ConsoleInNetwork {
 		spec["console_in_network"] = true
 	}

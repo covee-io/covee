@@ -93,3 +93,34 @@ func TestHostsAreKept(t *testing.T) {
 		t.Fatalf("a network without hosts mentions them:\n%s", raw)
 	}
 }
+
+func TestAddressRangeIsKeptAndAbsentWhenANetworkHasNone(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := AddressRange{V4: "100.72.16.0/20", V6: "fd7a:115c:a1e0:1f2e::/64"}
+	if err := s.Save(&Network{Name: "home", AddressRange: &own}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load("home")
+	if err != nil || got.AddressRange == nil || *got.AddressRange != own {
+		t.Fatalf("loaded %+v, %v", got, err)
+	}
+	// A record written before networks had their own ranges.
+	old := `{"schema_version": 1, "name": "office", "hostname": "vpn.example.com", "dns": {"host": "manual"}, "server": {}, "secrets": {}, "providers": ["google"], "sign_in": {}}`
+	if err := os.WriteFile(filepath.Join(s.Dir, "office.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office, err := s.Load("office")
+	if err != nil || office.AddressRange != nil {
+		t.Fatalf("loaded %+v, %v", office, err)
+	}
+	if err := s.Save(office); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(s.Dir, "office.json"))
+	if strings.Contains(string(raw), "address_range") {
+		t.Fatalf("saving gave a network without its own range one:\n%s", raw)
+	}
+}

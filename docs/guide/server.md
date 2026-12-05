@@ -45,6 +45,8 @@ You will be asked for:
 - the sign-in methods;
 - where to keep the network's keys and secrets: AWS Parameter Store, or only on this computer.
 
+Setup also gives the network its own range of addresses for its devices, picked at random and shown in the summary. It keeps the addresses of two networks apart on a device that is connected to both.
+
 After your confirmation, setup creates the server's login key, registers sign-in, sets the DNS record, gets a free [Let's Encrypt](https://letsencrypt.org/) certificate (it asks before accepting their Subscriber Agreement), hardens the server, installs Docker, builds and starts the services, and checks that the network answers. If anything fails, fix the cause and run `covee setup <network>` again: it continues where it stopped.
 
 When it finishes:

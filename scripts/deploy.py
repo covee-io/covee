@@ -75,6 +75,16 @@ HOSTS_MAX = 256
 HOSTS_PATH_MAX = 1024
 # The hosts device refuses a target outside the network's own ranges (prepare() assigns them).
 HOSTS_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+# Device addresses come from these two ranges, the only ones Tailscale's clients accept. A network with
+# its own address_range hands out a part of each, so that a device in several networks at once meets no
+# address twice; a network without one hands out all of both, as every network did before.
+ADDRESS_V4, ADDRESS_V6 = HOSTS_NETWORKS
+# What a network's own range must leave alone: the clients' name service (100.100.100.100) and the range
+# Tailscale leaves to ChromeOS; and, of the /64 ranges inside ADDRESS_V6, the one holding the name service
+# (fd7a:115c:a1e0::53) and Tailscale's own for IPv4 routes carried over IPv6, IPv4 addresses written as
+# IPv6, and ephemeral devices (net/tsaddr in tailscale.com).
+ADDRESS_V4_RESERVED = (ipaddress.ip_network("100.100.100.0/24"), ipaddress.ip_network("100.115.92.0/23"))
+ADDRESS_V6_RESERVED = tuple(ipaddress.ip_network(f"fd7a:115c:a1e0:{part}::/64") for part in ("0", "b1a", "ab12", "efe3"))
 # A name the certificate covers only through *.<mesh domain>.
 HOSTS_CHECK = "covee-hosts-check."
 IDENTITY_CONFIG_FILES = ("identity.json", "identity-internal.crt", "identity-internal.key", "identity-trust.pem")
@@ -385,10 +395,36 @@ def identity_files(metadata):
     return files, ("identity-secrets",)
 
 
+def validate_address_range(raw):
+    """Checks a network's own address range and returns it in canonical form."""
+    example = '{"v4": "100.72.16.0/20", "v6": "fd7a:115c:a1e0:1f2e::/64"}'
+    if not isinstance(raw, dict) or set(raw) != {"v4", "v6"} or not all(isinstance(value, str) for value in raw.values()):
+        raise DeploymentError(f"address_range needs an IPv4 and an IPv6 range, such as {example}")
+    try:
+        v4, v6 = ipaddress.IPv4Network(raw["v4"]), ipaddress.IPv6Network(raw["v6"])
+    except ValueError as error:
+        raise DeploymentError(f"address_range needs an IPv4 and an IPv6 range with no bits set after the prefix, such as {example}") from error
+    if not v4.subnet_of(ADDRESS_V4) or v4.prefixlen > 24:
+        raise DeploymentError(f"address_range v4 must be {ADDRESS_V4} or a part of it no smaller than a /24")
+    if v4 != ADDRESS_V4 and any(v4.overlaps(reserved) for reserved in ADDRESS_V4_RESERVED):
+        raise DeploymentError("address_range v4 must not include " + " or ".join(map(str, ADDRESS_V4_RESERVED)) + ", which devices keep for other uses")
+    if v6 != ADDRESS_V6 and (v6.prefixlen != 64 or not v6.subnet_of(ADDRESS_V6)):
+        raise DeploymentError(f"address_range v6 must be {ADDRESS_V6} or a /64 inside it")
+    if v6 in ADDRESS_V6_RESERVED:
+        raise DeploymentError("address_range v6 must not be " + ", ".join(map(str, ADDRESS_V6_RESERVED[:-1])) + f" or {ADDRESS_V6_RESERVED[-1]}, which devices keep for other uses")
+    return {"v4": str(v4), "v6": str(v6)}
+
+
+def address_prefixes(spec, *, lab):
+    """The coordinator's address ranges: the network's own, or all of both; the lab keeps its small IPv4 range."""
+    chosen = spec.get("address_range") or {"v4": str(ADDRESS_V4), "v6": str(ADDRESS_V6)}
+    return {"v4": "100.64.0.0/24" if lab else chosen["v4"], "v6": chosen["v6"], "allocation": "sequential"}
+
+
 def validate_spec(raw, *, lab=False):
     allowed = {"control_host", "admin_host", "public_bind", "public_port", "admin_port", "stun_port",
                "dns_base_domain", "node_expiry", "allowed_group_ids", "oidc", "tls", "identity", "dns", "console_in_network",
-               "gateway", "hosts"}
+               "gateway", "hosts", "address_range"}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise DeploymentError("Deployment JSON contains unknown fields")
     spec = {"admin_host": "localhost", "public_bind": "0.0.0.0", "public_port": 443,
@@ -432,6 +468,10 @@ def validate_spec(raw, *, lab=False):
             raise DeploymentError("Network-only hosts need a production runtime with a public certificate")
         if spec["hosts"] and "identity" not in spec:
             raise DeploymentError("Network-only hosts need the identity broker profile")
+    if "address_range" in spec:
+        if lab:
+            raise DeploymentError("The disposable lab has its own address range")
+        spec["address_range"] = validate_address_range(spec["address_range"])
     if "dns" in spec:
         custom = validate_dns(spec["dns"], spec)
         if custom:
@@ -1161,7 +1201,7 @@ def prepare(directory, raw, *, lab=False):
                  "tls_cert_path": "/run/covee/headscale-internal.crt", "tls_key_path": "/run/covee/headscale-internal.key",
                  "metrics_listen_addr": "127.0.0.1:9090", "grpc_listen_addr": "127.0.0.1:50443", "grpc_allow_insecure": False,
                  "noise": {"private_key_path": "/var/lib/headscale/noise_private.key"},
-                 "prefixes": {"v4": "100.64.0.0/24" if lab else "100.64.0.0/10", "v6": "fd7a:115c:a1e0::/48", "allocation": "sequential"},
+                 "prefixes": address_prefixes(spec, lab=lab),
                  "derp": {"server": {"enabled": True, "region_id": 999, "region_code": "owned", "region_name": "Covee owned relay",
                                      "verify_clients": True, "stun_listen_addr": "0.0.0.0:3478",
                                      "private_key_path": "/var/lib/headscale/derp_private.key", "automatically_add_embedded_derp_region": True},
@@ -1244,6 +1284,9 @@ def validate(directory, *, production=False):
         raise DeploymentError("Prepared coordinator origin, TLS, storage, policy or lifetime differs from its deployment contract")
     if config.get("dns") != dns_config(spec):
         raise DeploymentError("Prepared coordinator DNS differs from the DNS settings recorded for this deployment")
+    # Only a network with its own range is held to it; one without keeps whatever it has handed out from.
+    if "address_range" in spec and config.get("prefixes") != address_prefixes(spec, lab=metadata["lab"]):
+        raise DeploymentError("Prepared coordinator address range differs from the range recorded for this deployment")
     expected_env = {"COVEE_LISTEN": ":8445", "COVEE_PUBLIC_URL": origin(spec["admin_host"], spec["admin_port"]),
                     "COVEE_HEADSCALE_URL": "https://headscale:8443", "COVEE_HEADSCALE_CA_FILE": "/run/covee/internal-ca.crt",
                     "COVEE_TLS_CERT_FILE": "/run/covee/management-internal.crt", "COVEE_TLS_KEY_FILE": "/run/covee/management-internal.key",

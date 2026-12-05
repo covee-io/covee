@@ -71,6 +71,9 @@ func Status(ctx context.Context, env *Env, name string) error {
 	n := s.n
 	s.say("Network %s (%s), organization %s", n.Name, n.Hostname, n.Organization)
 	s.say("  Server: %s (runtime %s)", n.Server.Address, n.Runtime)
+	if r := n.AddressRange; r != nil {
+		s.say("  Device addresses: %s and %s, this network's own range", r.V4, r.V6)
+	}
 	now := time.Now()
 	days := func(t time.Time) string {
 		return fmt.Sprintf("%s, in %d days", t.Format("2006-01-02"), int(t.Sub(now).Hours()/24))

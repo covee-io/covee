@@ -6,6 +6,7 @@ package setup
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -209,6 +210,11 @@ func (s *session) questions(ctx context.Context) error {
 			return err
 		}
 	} else {
+		// Chosen once: the record keeps it, so a setup that continues later
+		// prepares the network with the same range.
+		if n.AddressRange, err = newAddressRange(rand.Reader); err != nil {
+			return err
+		}
 		if n.Hostname, err = ask.Text("hostname", "Public hostname for this network, on your own domain", "", checkHostname); err != nil {
 			return err
 		}
@@ -379,6 +385,9 @@ func (s *session) questions(ctx context.Context) error {
 	s.say("\nSummary for network %s (%s):", n.Name, n.Organization)
 	s.say("  • %s will point to %s, using %s", n.Hostname, n.PublicAddress, provider.Describe())
 	s.say("  • Devices inside the network get names ending in .%s", n.DNSBaseDomain)
+	if r := n.AddressRange; r != nil && n.RestoredFrom == nil {
+		s.say("  • Devices get addresses in %s and %s, a range of this network's own", r.V4, r.V6)
+	}
 	if p := n.Server.Proxmox; p != nil {
 		s.say("  • A new VM %d (%s) on Proxmox node %s: %d CPUs, %d GB memory, %d GB disk on %s, address %s (SSH from %s only)",
 			p.VMID, p.Name, p.Node, p.Cores, p.MemoryMiB/1024, p.DiskGiB, p.Storage, n.Server.IPv4CIDR, strings.Join(n.Server.SSHSources, ", "))
@@ -388,6 +397,9 @@ func (s *session) questions(ctx context.Context) error {
 	if r := n.RestoredFrom; r != nil {
 		s.say("  • Rebuilt from the backup %s of %s: its devices, settings and %d approved Google/Apple accounts carry over", filepath.Base(r.File), r.SourceHost, r.Grants)
 		s.say("    %s moves to the new server only at the end, once it is running", n.Hostname)
+		if a := n.AddressRange; a != nil {
+			s.say("    Devices keep their addresses, in the network's own range %s and %s", a.V4, a.V6)
+		}
 	}
 	s.say("  • Sign-in: %s", strings.Join(picked, ", "))
 	if n.Secrets.Store == "ssm" {

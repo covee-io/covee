@@ -55,6 +55,8 @@ It then runs these steps, saving progress after each one:
 
 If a step fails, fix the cause and run `covee setup <network>` again: finished steps are skipped. A runtime directory is never overwritten. If the build fails, setup shows the end of the newest build log.
 
+A new network gets its own range of device addresses: a random /20 of `100.64.0.0/10`, enough for 4,094 devices, and a random /64 of `fd7a:115c:a1e0::/48`. A device connected to several networks at once then meets no address twice. The summary shows the range, the network record keeps it, and step 10 prepares the coordinator with it, so a setup that continues later uses the same one. The choice stays out of the addresses devices keep for other uses, out of `100.64.0.0/20`, where networks without their own range put their devices, and out of `100.112.0.0/12`, where the Mac and iPhone apps take stand-in addresses when two networks hand out the same ones. Nothing changes the range afterwards. A network set up before networks had their own ranges has none: `covee update` and every other command leave it handing out addresses as before. `covee status` shows a network's own range. See [Device addresses](../deploy/README.md#device-addresses).
+
 On a new Proxmox VM, cloud-init prepares the VM instead of steps 5 and 6, and setup waits for it to finish.
 
 ### Moving or rebuilding a network from a backup
@@ -63,6 +65,7 @@ Choose "A backup of a network" and give the `.tar.age` file and its key. The key
 
 Setup decrypts the backup on this computer. From it, setup takes:
 - the hostname and mesh domain;
+- its own address range, if it has one (a network without one is not given one, since its devices keep their addresses);
 - the sign-in methods, with their app IDs and secrets;
 - the approved accounts and the device list.
 
@@ -82,7 +85,7 @@ On this computer, in `~/.config/covee` (or `$COVEE_HOME`), private to your accou
 
 | Path | Contents |
 | --- | --- |
-| `networks/<name>.json` | The network record: hostname, server, DNS zone, sign-in app IDs, where each secret lives, certificate expiry, finished steps. It never contains secret values |
+| `networks/<name>.json` | The network record: hostname, server, DNS zone, the network's own address range, sign-in app IDs, where each secret lives, certificate expiry, finished steps. It never contains secret values |
 | `secrets/<name>/` | Private copies (mode 400): `ssh-private-key`, `tls-private-key`, `acme-account-key`, and whichever of `entra-client-secret`, `google-client-secret`, `apple-private-key`, `backup-age-identity`, `dns-updater-key` and `cloudflare-dns-token` apply |
 | `certificates/<name>/fullchain.pem` | The public certificate chain |
 | `known_hosts` | Each server's SSH key, recorded on first contact and required afterwards |

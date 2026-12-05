@@ -25,15 +25,33 @@ const (
 	codeInvalid = -4
 )
 
+// session is what a handle stands for: one engine for a config that names
+// one network, or a tunnel for a config that lists networks.
+type session interface {
+	box() *outbox
+	start() error
+	stop()
+	submit(packet []byte) error
+	readPacket(capacity int) ([]byte, int)
+	acknowledge(generation uint64, nativeError string) error
+	setExitNode(request []byte) error
+	setAcceptRoutes(request []byte) error
+	setOfferExitNode(request []byte) error
+	connect(request []byte) error
+	disconnect(request []byte) error
+	recordError(err error)
+	problem() string
+}
+
 var handles = struct {
 	sync.RWMutex
-	engines     map[int64]*engine
+	engines     map[int64]session
 	createError string
-}{engines: make(map[int64]*engine)}
+}{engines: make(map[int64]session)}
 
 var nextHandle atomic.Int64
 
-func lookup(handle int64) *engine {
+func lookup(handle int64) session {
 	handles.RLock()
 	defer handles.RUnlock()
 	return handles.engines[handle]
@@ -63,7 +81,14 @@ func GoCoveeCreate(configJSON, stateJSON *C.char, persist C.covee_persist_callba
 	if err != nil {
 		return createFailure(err.Error())
 	}
-	cfg, err := parseConfig(raw)
+	several := carriesNetworks(raw)
+	var cfg engineConfig
+	var networks tunnelConfig
+	if several {
+		networks, err = parseTunnelConfig(raw)
+	} else {
+		cfg, err = parseConfig(raw)
+	}
 	if err != nil {
 		return createFailure(err.Error())
 	}
@@ -85,7 +110,12 @@ func GoCoveeCreate(configJSON, stateJSON *C.char, persist C.covee_persist_callba
 	if err != nil {
 		return createFailure(err.Error())
 	}
-	e := newEngine(cfg, store)
+	var e session
+	if several {
+		e = newTunnel(networks, store)
+	} else {
+		e = newEngine(cfg, store)
+	}
 	handle := nextHandle.Add(1)
 	handles.Lock()
 	handles.engines[handle] = e
@@ -114,12 +144,13 @@ func GoCoveeWritePacket(handle C.int64_t, packet *C.uint8_t, length C.int) C.int
 	if e == nil || packet == nil || length < 20 || length > maxPacketBytes {
 		return codeInvalid
 	}
-	e.deliveryMu.RLock()
-	defer e.deliveryMu.RUnlock()
-	if e.fatal.Load() {
+	box := e.box()
+	box.deliveryMu.RLock()
+	defer box.deliveryMu.RUnlock()
+	if box.fatal.Load() {
 		return codeClosed
 	}
-	if err := e.tun.inject(C.GoBytes(unsafe.Pointer(packet), length)); err != nil {
+	if err := e.submit(C.GoBytes(unsafe.Pointer(packet), length)); err != nil {
 		if errors.Is(err, io.EOF) {
 			return codeClosed
 		}
@@ -137,9 +168,10 @@ func GoCoveeReadPacket(handle C.int64_t, packet *C.uint8_t, capacity C.int) C.in
 		return codeInvalid
 	}
 	p, code := e.readPacket(int(capacity))
-	e.deliveryMu.RLock()
-	defer e.deliveryMu.RUnlock()
-	if e.fatal.Load() {
+	box := e.box()
+	box.deliveryMu.RLock()
+	defer box.deliveryMu.RUnlock()
+	if box.fatal.Load() {
 		return codeClosed
 	}
 	if code > 0 {
@@ -154,16 +186,17 @@ func GoCoveeNextEvent(handle C.int64_t, json *C.char, capacity C.int) C.int {
 	if e == nil || json == nil || capacity <= 0 || capacity > maxEventBytes+1 {
 		return codeInvalid
 	}
-	raw, code := e.nextEvent(int(capacity))
-	e.deliveryMu.RLock()
+	box := e.box()
+	raw, code := box.nextEvent(int(capacity))
+	box.deliveryMu.RLock()
 	// A failure may latch between selection and the C memory copy. Replace a
 	// selected stale status/settings event with the retained fatal envelope.
-	if e.fatal.Load() && code > 0 && !bytes.Equal(raw, persistenceEvent) {
-		e.deliveryMu.RUnlock()
-		raw, code = e.nextEvent(int(capacity))
-		e.deliveryMu.RLock()
+	if box.fatal.Load() && code > 0 && !bytes.Equal(raw, persistenceEvent) {
+		box.deliveryMu.RUnlock()
+		raw, code = box.nextEvent(int(capacity))
+		box.deliveryMu.RLock()
 	}
-	defer e.deliveryMu.RUnlock()
+	defer box.deliveryMu.RUnlock()
 	if code > 0 {
 		buffer := unsafe.Slice((*byte)(unsafe.Pointer(json)), int(capacity))
 		copy(buffer, raw)
@@ -196,27 +229,42 @@ func GoCoveeAckNetwork(handle C.int64_t, generation C.uint64_t, nativeError *C.c
 
 //export GoCoveeSetExitNode
 func GoCoveeSetExitNode(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int) C.int {
-	return request(handle, requestJSON, message, capacity, (*engine).setExitNode)
+	return request(handle, requestJSON, message, capacity, session.setExitNode)
 }
 
 //export GoCoveeSetAcceptRoutes
 func GoCoveeSetAcceptRoutes(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int) C.int {
-	return request(handle, requestJSON, message, capacity, (*engine).setAcceptRoutes)
+	return request(handle, requestJSON, message, capacity, session.setAcceptRoutes)
 }
 
 //export GoCoveeSetOfferExitNode
 func GoCoveeSetOfferExitNode(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int) C.int {
-	return request(handle, requestJSON, message, capacity, (*engine).setOfferExitNode)
+	return request(handle, requestJSON, message, capacity, session.setOfferExitNode)
+}
+
+//export GoCoveeConnect
+func GoCoveeConnect(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int) C.int {
+	return requestOf(handle, requestJSON, 128<<10, message, capacity, session.connect)
+}
+
+//export GoCoveeDisconnect
+func GoCoveeDisconnect(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int) C.int {
+	return request(handle, requestJSON, message, capacity, session.disconnect)
 }
 
 // request runs one small JSON request against an engine and writes a refusal's
 // plain-language reason into message.
-func request(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int, run func(*engine, []byte) error) C.int {
+func request(handle C.int64_t, requestJSON *C.char, message *C.char, capacity C.int, run func(session, []byte) error) C.int {
+	return requestOf(handle, requestJSON, 4096, message, capacity, run)
+}
+
+// requestOf is request for a JSON request of at most limit bytes.
+func requestOf(handle C.int64_t, requestJSON *C.char, limit int, message *C.char, capacity C.int, run func(session, []byte) error) C.int {
 	e := lookup(int64(handle))
 	if e == nil || message == nil || capacity <= 0 || capacity > 4096 {
 		return codeInvalid
 	}
-	raw, err := boundedCString(requestJSON, 1024)
+	raw, err := boundedCString(requestJSON, limit)
 	if err == nil {
 		err = run(e, raw)
 	}
@@ -263,9 +311,7 @@ func GoCoveeLastError(handle C.int64_t, buffer *C.char, capacity C.int) C.int {
 		message = handles.createError
 		handles.RUnlock()
 	} else if e := lookup(int64(handle)); e != nil {
-		e.errMu.Lock()
-		message = e.lastError
-		e.errMu.Unlock()
+		message = e.problem()
 	}
 	if buffer != nil && capacity > 0 && int(capacity) >= len(message)+1 && int(capacity) <= maxEventBytes+1 {
 		out := unsafe.Slice((*byte)(unsafe.Pointer(buffer)), int(capacity))

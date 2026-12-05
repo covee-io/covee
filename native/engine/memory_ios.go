@@ -11,3 +11,8 @@ import "runtime/debug"
 const iosMemoryLimit = 32 << 20
 
 func init() { debug.SetMemoryLimit(iosMemoryLimit) }
+
+// maxNetworks is how many networks an iPhone connects to at once. Each one
+// has its own engine in the extension; two fit in its memory with room to
+// spare, and more have not been measured on a phone.
+const maxNetworks = 2

@@ -40,6 +40,10 @@ type Network struct {
 	Hostname      string `json:"hostname"`
 	PublicAddress string `json:"public_address,omitempty"`
 	DNSBaseDomain string `json:"dns_base_domain,omitempty"`
+	// AddressRange is the network's own range of device addresses. Setup
+	// chooses one for a new network. A network set up before that has none:
+	// it hands out addresses from the ranges all such networks share.
+	AddressRange *AddressRange `json:"address_range,omitempty"`
 
 	DNS DNS `json:"dns"`
 	// ConsoleInNetwork serves the admin console inside the network, at
@@ -70,6 +74,14 @@ type Network struct {
 
 	// RestoredFrom is set when setup started from a backup instead of an empty network.
 	RestoredFrom *Restored `json:"restored_from,omitempty"`
+}
+
+// AddressRange is the part of 100.64.0.0/10 (V4) and of fd7a:115c:a1e0::/48
+// (V6) one network gives its devices addresses from, so that a device
+// connected to several networks at once meets no address twice.
+type AddressRange struct {
+	V4 string `json:"v4"`
+	V6 string `json:"v6"`
 }
 
 // Host is one name the hosts device serves to devices in the network:

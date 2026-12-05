@@ -41,6 +41,7 @@ These build products are not signed installable releases. With `CODE_SIGNING_ALL
 - Custom HTTPS coordinator, validated device name, transient enrollment key and coordinator-origin sign-in link.
 - Explicit Connect/Disconnect actions. The Mac app requests its own system-extension activation when Connect is pressed. There is no automatic connection on launch.
 - Exit-node selection, with an option to keep the local network reachable; a Mac can offer itself as an exit node; a switch turns the network gateway's routes on or off.
+- Several networks at the same time through the one tunnel Apple gives an app: up to eight on a Mac and two on an iPhone, each connected and left by itself, with one exit node for the device ([how](apple-engine-research.md#several-networks-in-one-tunnel)).
 - A real `wgengine`/`LocalBackend` engine, raw IPv4/IPv6 packet bridge, OS route/DNS/MTU conversion and acknowledgement after Apple completes the network-settings request.
 - Serialized network-settings updates and final withdrawal during stop; bounded startup, status requests and engine queues; stale replies cannot populate a newer app connection.
 - Device identity in the provider's data-protection Keychain, accessible after first unlock on that device. Saved app configuration contains only coordinator and hostname. Enrollment keys are start options, not saved configuration.

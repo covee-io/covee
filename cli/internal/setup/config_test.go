@@ -81,6 +81,30 @@ func TestDeploymentConfigMatchesTheSocialProfile(t *testing.T) {
 	}
 }
 
+func TestDeploymentConfigCarriesOnlyARangeTheNetworkHas(t *testing.T) {
+	n := &record.Network{Hostname: "control.covee.io", DNSBaseDomain: "mesh.covee.io", SignIn: record.SignIn{Google: &record.Google{ClientID: "1-x.apps.googleusercontent.com"}}}
+	render := func() map[string]any {
+		data, err := deploymentConfig(n, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var spec map[string]any
+		if err := json.Unmarshal(data, &spec); err != nil {
+			t.Fatal(err)
+		}
+		return spec
+	}
+	// A network set up before networks had their own ranges: the server keeps its shared ranges.
+	if spec := render(); spec["address_range"] != nil {
+		t.Fatalf("a network without its own range was given one: %v", spec["address_range"])
+	}
+	n.AddressRange = &record.AddressRange{V4: "100.72.16.0/20", V6: "fd7a:115c:a1e0:1f2e::/64"}
+	got, _ := json.Marshal(render()["address_range"])
+	if string(got) != `{"v4":"100.72.16.0/20","v6":"fd7a:115c:a1e0:1f2e::/64"}` {
+		t.Fatalf("address_range = %s", got)
+	}
+}
+
 func TestLastJSON(t *testing.T) {
 	var v map[string]any
 	if err := lastJSON([]byte("progress\nmore\n{\"ok\":true}\n"), &v); err != nil || v["ok"] != true {

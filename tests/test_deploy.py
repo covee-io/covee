@@ -749,5 +749,128 @@ class CustomDNSTests(unittest.TestCase):
         self.assertEqual(start.call_count, 2)
         deploy.validate(self.directory)
 
+
+OWN_RANGE = {"v4": "100.72.16.0/20", "v6": "fd7a:115c:a1e0:1f2e::/64"}
+SHARED_RANGES = {"v4": "100.64.0.0/10", "v6": "fd7a:115c:a1e0::/48", "allocation": "sequential"}
+
+
+@unittest.skipIf(os.getuid() == 0 or shutil.which("openssl") is None, "requires non-root account and OpenSSL")
+class AddressRangeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.base = Path(cls.temporary.name)
+        cls.lab, certs = cls.base / "lab", cls.base / "certs"
+        deploy.prepare(cls.lab, LAB, lab=True)
+        deploy.prepare(certs, LAB, lab=True)
+        deploy.issue_certificate(certs, "control", "control.covee.io")
+        deploy.write_private(cls.base / "google-secret", "private-google-secret")
+        cls.raw = {"control_host": "control.covee.io", "admin_host": "localhost", "dns_base_domain": "mesh.covee.io",
+                   "tls": {"control_cert_file": str(certs / "control.crt"), "control_key_file": str(certs / "control.key")},
+                   "identity": {"providers": [{"id": "google", "kind": "google", "client_id": "google-id.apps.googleusercontent.com",
+                                               "client_secret_file": str(cls.base / "google-secret")}],
+                                "grants": [{"provider": "google", "subject": "1234567890", "role": "Covee.Admin", "enroll": True}]}}
+        cls.shared, cls.own = cls.base / "shared", cls.base / "own"
+        deploy.prepare(cls.shared, cls.raw)
+        deploy.prepare(cls.own, {**cls.raw, "address_range": dict(OWN_RANGE)})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def copy(self, template):
+        directory = self.base / (self.id().rsplit(".", 1)[-1] + "-" + template.name)
+        shutil.copytree(template, directory)
+        metadata = deploy.load_json(directory / "deployment.json")
+        deploy.replace_private(directory / "runtime.env", deploy.runtime_env(directory, metadata))
+        return directory
+
+    def test_a_network_without_its_own_range_hands_out_all_of_both_ranges(self):
+        deploy.validate(self.shared, production=True)
+        self.assertEqual(deploy.load_json(self.shared / "headscale.yaml")["prefixes"], SHARED_RANGES)
+        self.assertNotIn("address_range", deploy.load_json(self.shared / "deployment.json")["spec"])
+        # The disposable lab keeps its small IPv4 range and takes no other.
+        deploy.validate(self.lab)
+        self.assertEqual(deploy.load_json(self.lab / "headscale.yaml")["prefixes"], {**SHARED_RANGES, "v4": "100.64.0.0/24"})
+        with self.assertRaisesRegex(deploy.DeploymentError, "lab has its own address range"):
+            deploy.validate_spec({**LAB, "address_range": dict(OWN_RANGE)}, lab=True)
+
+    def test_a_networks_own_range_reaches_the_coordinator(self):
+        deploy.validate(self.own, production=True)
+        self.assertEqual(deploy.load_json(self.own / "headscale.yaml")["prefixes"], {**OWN_RANGE, "allocation": "sequential"})
+        self.assertEqual(deploy.load_json(self.own / "deployment.json")["spec"]["address_range"], OWN_RANGE)
+
+    def test_usable_ranges_are_accepted_and_stored_in_one_spelling(self):
+        for given, stored in (
+                (OWN_RANGE, OWN_RANGE),
+                ({"v4": "100.64.0.0/10", "v6": "fd7a:115c:a1e0::/48"}, {"v4": "100.64.0.0/10", "v6": "fd7a:115c:a1e0::/48"}),   # all of both, spelled out
+                ({"v4": "100.64.0.0/10", "v6": OWN_RANGE["v6"]}, {"v4": "100.64.0.0/10", "v6": OWN_RANGE["v6"]}),
+                ({"v4": "100.64.0.0/11", "v6": "FD7A:115C:A1E0:01F2:0:0:0:0/64"}, {"v4": "100.64.0.0/11", "v6": "fd7a:115c:a1e0:1f2::/64"}),
+                # The apps' stand-in addresses (100.112.0.0/12) are advised against, not refused.
+                ({"v4": "100.112.0.0/20", "v6": OWN_RANGE["v6"]}, {"v4": "100.112.0.0/20", "v6": OWN_RANGE["v6"]}),
+                ({"v4": "100.127.255.0/24", "v6": "fd7a:115c:a1e0:ffff::/64"}, {"v4": "100.127.255.0/24", "v6": "fd7a:115c:a1e0:ffff::/64"})):
+            with self.subTest(given=given):
+                self.assertEqual(deploy.validate_spec({**self.raw, "address_range": given})["address_range"], stored)
+
+    def test_ranges_devices_cannot_use_are_rejected(self):
+        v4, v6 = OWN_RANGE["v4"], OWN_RANGE["v6"]
+        for bad in (
+                None, [], v4, {}, {"v4": v4}, {"v6": v6}, {**OWN_RANGE, "allocation": "random"}, {"v4": 4, "v6": 6}, {"v4": v6, "v6": v4},
+                {"v4": "100.72.16.1/20", "v6": v6},      # bits set after the prefix
+                {"v4": "100.72.16.0", "v6": v6},         # one address
+                {"v4": "100.72.16.0/25", "v6": v6},      # too small
+                {"v4": "100.0.0.0/8", "v6": v6},         # wider than the devices' IPv4 range
+                {"v4": "100.128.0.0/20", "v6": v6},      # just outside it
+                {"v4": "10.0.0.0/20", "v6": v6},
+                {"v4": "100.100.100.0/24", "v6": v6},    # the name service, 100.100.100.100
+                {"v4": "100.100.96.0/20", "v6": v6},
+                {"v4": "100.96.0.0/11", "v6": v6},
+                {"v4": "100.115.92.0/24", "v6": v6},     # left to ChromeOS
+                {"v4": "100.115.80.0/20", "v6": v6},
+                {"v4": "100.112.0.0/12", "v6": v6},
+                {"v4": v4, "v6": "fd7a:115c:a1e0::/64"},      # the name service, fd7a:115c:a1e0::53
+                {"v4": v4, "v6": "fd7a:115c:a1e0:b1a::/64"},  # IPv4 routes carried over IPv6
+                {"v4": v4, "v6": "fd7a:115c:a1e0:ab12::/64"},  # IPv4 addresses written as IPv6
+                {"v4": v4, "v6": "fd7a:115c:a1e0:efe3::/64"},  # ephemeral devices
+                {"v4": v4, "v6": "fd7a:115c:a1e0:1f00::/56"},
+                {"v4": v4, "v6": "fd7a:115c:a1e0:1f2e::/80"},
+                {"v4": v4, "v6": "fd7a:115c:a1e0:1f2e::"},
+                {"v4": v4, "v6": "fd7a:115c:a1e0::/47"},
+                {"v4": v4, "v6": "fd7a:115c:a1e1::/64"},      # just outside the devices' IPv6 range
+                {"v4": v4, "v6": "fd00::/64"}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(deploy.DeploymentError, "address_range"):
+                deploy.validate_spec({**self.raw, "address_range": bad})
+
+    def test_prepared_range_cannot_drift_from_the_recorded_one(self):
+        directory = self.copy(self.own)
+        config_path, metadata_path = directory / "headscale.yaml", directory / "deployment.json"
+        config, metadata = deploy.load_json(config_path), deploy.load_json(metadata_path)
+        for edit in (lambda prefixes: prefixes.update(v4="100.64.0.0/10"), lambda prefixes: prefixes.update(v6="fd7a:115c:a1e0::/48"),
+                     lambda prefixes: prefixes.update(allocation="random"), lambda prefixes: prefixes.clear()):
+            mutated = copy.deepcopy(config)
+            edit(mutated["prefixes"])
+            deploy.replace_private(config_path, json.dumps(mutated))
+            with self.assertRaisesRegex(deploy.DeploymentError, "address range differs"):
+                deploy.validate(directory)
+        deploy.replace_private(config_path, json.dumps(config))
+        deploy.validate(directory)
+        for edit, message in ((lambda spec: spec["address_range"].update(v4="100.80.0.0/20"), "address range differs"),
+                              (lambda spec: spec["address_range"].update(v4="100.100.96.0/20"), "address_range v4"),
+                              (lambda spec: spec.update(address_range=None), "address_range needs")):
+            changed = copy.deepcopy(metadata)
+            edit(changed["spec"])
+            deploy.replace_private(metadata_path, json.dumps(changed))
+            with self.assertRaisesRegex(deploy.DeploymentError, message):
+                deploy.validate(directory)
+
+    def test_a_network_without_its_own_range_is_not_held_to_one(self):
+        # Networks prepared before address_range existed must keep validating, whatever they hand out from.
+        directory = self.copy(self.shared)
+        config = deploy.load_json(directory / "headscale.yaml")
+        config["prefixes"]["v4"] = "100.64.0.0/16"
+        deploy.replace_private(directory / "headscale.yaml", json.dumps(config))
+        deploy.validate(directory, production=True)
+
+
 if __name__ == "__main__":
     unittest.main()

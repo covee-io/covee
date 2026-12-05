@@ -157,31 +157,48 @@ private struct MenuStatusView: View {
     @State private var startsAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
+        let connections = controller.connections
+        let running = connections.running
         Text(controller.statusTitle)
-        if let host = URL(string: controller.configuration.controlURL)?.host(), !host.isEmpty {
-            Text(host).foregroundStyle(.secondary)
+        if connections.isEmpty {
+            if let host = URL(string: controller.configuration.controlURL)?.host(), !host.isEmpty {
+                Text(host).foregroundStyle(.secondary)
+            }
+        } else {
+            ForEach(connections) { connection in
+                Text(connections.count > 1 ? "\(connection.host): \(controller.statusTitle(of: connection.controlURL))" : connection.host)
+                    .foregroundStyle(.secondary)
+            }
         }
         if controller.connected {
             Divider()
-            Button("This device: \(controller.configuration.hostname)") { copy(controller.providerStatus.ips.first) }
-            if let ip = controller.providerStatus.ips.first {
-                Button("\(ip)  (click to copy)") { copy(ip) }
+            ForEach(running) { connection in
+                let name = controller.hostname(on: connection.controlURL)
+                Button(running.count > 1 ? "This device on \(connection.host): \(name)" : "This device: \(name)") { copy(connection.status.ips.first) }
+                if let ip = connection.status.ips.first {
+                    Button("\(ip)  (click to copy)") { copy(ip) }
+                }
             }
         }
         Divider()
         if controller.active {
-            Button("Disconnect") { Task { await controller.disconnect() } }.disabled(controller.isBusy)
+            Button(connections.count > 1 ? "Disconnect from all" : "Disconnect") { Task { await controller.disconnect() } }.disabled(controller.isBusy)
         } else {
             Button("Connect") {
                 if (try? controller.configuration.validated()) == nil { show() }
-                else { Task { await controller.connect(authKey: "") } }
+                else { Task { await controller.reconnect() } }
             }.disabled(controller.isBusy)
         }
-        let networks = controller.savedNetworks.networks.filter { !controller.active || $0.controlURL != controller.currentControlURL }
+        // Each network is on or off by itself; several can be on at once.
+        let networks = controller.listedNetworks
         if !networks.isEmpty {
-            Menu(controller.active ? "Switch network" : "Connect to") {
+            Menu("Networks") {
                 ForEach(networks) { network in
-                    Button(network.host) { Task { await controller.connect(to: network) } }
+                    Toggle(network.host, isOn: Binding(get: { controller.carries(network.controlURL) }, set: { on in
+                        Task {
+                            if on { await controller.connect(to: network) } else { await controller.leave(network.controlURL) }
+                        }
+                    }))
                 }
             }.disabled(controller.isBusy)
         }
@@ -189,56 +206,54 @@ private struct MenuStatusView: View {
             navigation.addingNetwork = true
             show()
         }.disabled(controller.isBusy)
-        if let signIn = controller.authenticationURL {
-            Button("Complete sign in…") { openURL(signIn) }
+        ForEach(controller.signIns) { signIn in
+            Button(connections.count > 1 ? "Complete sign in to \(signIn.network.host)…" : "Complete sign in…") { openURL(signIn.url) }
         }
-        if let console = controller.providerStatus.consoleURL {
-            Button("Manage network…") { openURL(console) }
+        ForEach(running) { connection in
+            if let console = connection.status.consoleURL {
+                Button(running.count > 1 ? "Manage \(connection.host)…" : "Manage network…") { openURL(console) }
+            }
         }
         if controller.connected {
             Menu("Devices") {
-                let peers = controller.providerStatus.peers.sorted { $0.displayName < $1.displayName }
-                if peers.isEmpty {
+                if running.allSatisfy({ $0.status.peers.isEmpty }) {
                     Text("No other devices you can reach")
                 }
-                ForEach(peers) { peer in
-                    let target = RemoteTarget(peer: peer)
-                    Menu("\(peer.online ? "●" : "○")  \(peer.displayName)  \(peer.ips.first ?? "")") {
-                        if target.canBeReached {
-                            Button("Open Terminal") {
-                                openWindow(id: "terminal", value: target)
-                                NSApplication.shared.activate()
-                            }.disabled(!peer.online)
-                            Button("Share Screen") {
-                                if let url = URL(string: "vnc://" + target.address) { NSWorkspace.shared.open(url) }
-                            }.disabled(!peer.online)
-                            Divider()
-                        }
-                        Button("Copy Address") { copy(peer.ips.first) }
+                ForEach(running) { connection in
+                    // Each network's devices under its name, when there are several.
+                    if running.count > 1 {
+                        Menu(connection.host) { devices(connection) }
+                    } else {
+                        devices(connection)
                     }
                 }
             }
             Menu("Exit node") {
-                let status = controller.providerStatus
+                let inUse = running.exitNodeInUse
+                let choices = running.exitNodeChoices
                 Picker("Exit node", selection: exitNodeSelection) {
                     Text("None").tag("")
-                    ForEach(status.exitNodeChoices) { peer in
-                        Text(peer.online ? peer.displayName : "\(peer.displayName) (offline)").tag(peer.id)
+                    ForEach(choices) { choice in
+                        Text(choice.peer.online ? choice.label : "\(choice.label) (offline)").tag(choice.id)
                     }
-                }.pickerStyle(.inline).labelsHidden().disabled(status.isOfferingExitNode)
-                if status.exitNodeChoices.isEmpty {
-                    Text("No device in this network offers one")
+                }.pickerStyle(.inline).labelsHidden().disabled(running.offeringExitNode)
+                if choices.isEmpty {
+                    Text(running.count > 1 ? "No device in your networks offers one" : "No device in this network offers one")
                 }
                 Divider()
-                Toggle("Allow local network access", isOn: Binding(get: { status.allowsLANWithExitNode }, set: { allow in
-                    Task { await controller.setExitNode(id: status.currentExitNodeID, allowLAN: allow) }
-                })).disabled(status.currentExitNodeID == nil)
-                Divider()
-                Toggle("Offer this Mac as an exit node", isOn: Binding(get: { status.isOfferingExitNode }, set: { offer in
-                    Task { await controller.setOfferExitNode(offer) }
-                })).disabled(status.currentExitNodeID != nil && !status.isOfferingExitNode)
-                if status.isOfferingExitNode {
-                    Text(status.isServingAsExitNode ? "Approved: other devices can use this Mac" : "Waiting for approval in the admin console")
+                Toggle("Allow local network access", isOn: Binding(get: { inUse?.network.status.allowsLANWithExitNode ?? false }, set: { allow in
+                    guard let inUse else { return }
+                    Task { await controller.setExitNode(id: inUse.id, allowLAN: allow, network: inUse.network.controlURL) }
+                })).disabled(inUse == nil)
+                ForEach(running) { connection in
+                    Divider()
+                    Toggle(running.count > 1 ? "Offer this Mac as an exit node on \(connection.host)" : "Offer this Mac as an exit node",
+                           isOn: Binding(get: { connection.status.isOfferingExitNode }, set: { offer in
+                        Task { await controller.setOfferExitNode(offer, network: connection.controlURL) }
+                    })).disabled(inUse != nil && !connection.status.isOfferingExitNode)
+                    if connection.status.isOfferingExitNode {
+                        Text(connection.status.isServingAsExitNode ? "Approved: other devices can use this Mac" : "Waiting for approval in the admin console")
+                    }
                 }
             }.disabled(controller.changingExitNode)
         }
@@ -253,6 +268,26 @@ private struct MenuStatusView: View {
         Button("Quit Covee") { NSApplication.shared.terminate(nil) }
     }
 
+    /// One network's devices, by name, each with what can be opened on it.
+    @ViewBuilder private func devices(_ connection: NetworkConnection) -> some View {
+        ForEach(connection.status.peers.sorted { $0.displayName < $1.displayName }) { peer in
+            let target = RemoteTarget(peer: peer, network: connection.controlURL)
+            Menu("\(peer.online ? "●" : "○")  \(peer.displayName)  \(peer.ips.first ?? "")") {
+                if target.canBeReached {
+                    Button("Open Terminal") {
+                        openWindow(id: "terminal", value: target)
+                        NSApplication.shared.activate()
+                    }.disabled(!peer.online)
+                    Button("Share Screen") {
+                        if let url = URL(string: "vnc://" + target.address) { NSWorkspace.shared.open(url) }
+                    }.disabled(!peer.online)
+                    Divider()
+                }
+                Button("Copy Address") { copy(peer.ips.first) }
+            }
+        }
+    }
+
     private func show() {
         openWindow(id: "main")
         NSApplication.shared.activate()
@@ -265,9 +300,17 @@ private struct MenuStatusView: View {
     }
 
     private var exitNodeSelection: Binding<String> {
-        Binding(get: { controller.providerStatus.currentExitNodeID ?? "" }, set: { id in
-            let allowLAN = controller.providerStatus.allowsLANWithExitNode
-            Task { await controller.setExitNode(id: id.isEmpty ? nil : id, allowLAN: allowLAN) }
+        Binding(get: {
+            controller.connections.exitNodeInUse.map { ExitNodeChoice.id(network: $0.network.controlURL, peer: $0.id) } ?? ""
+        }, set: { id in
+            let running = controller.connections.running
+            let inUse = running.exitNodeInUse
+            let allowLAN = inUse?.network.status.allowsLANWithExitNode ?? false
+            if let choice = running.exitNodeChoices.first(where: { $0.id == id }) {
+                Task { await controller.setExitNode(id: choice.peer.id, allowLAN: allowLAN, network: choice.network) }
+            } else if let inUse {
+                Task { await controller.setExitNode(id: nil, allowLAN: allowLAN, network: inUse.network.controlURL) }
+            }
         })
     }
 
