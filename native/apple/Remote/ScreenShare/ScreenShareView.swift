@@ -102,14 +102,11 @@ struct ScreenShareView: View {
 /// Draws a VNC framebuffer: its bounds are the framebuffer's pixels, so touch
 /// locations in it are framebuffer coordinates. Frames are drawn at most 30
 /// times a second, only when something changed.
-final class FramebufferDisplay: UIView {
-    nonisolated private static let changes = ChangeFlag()
+final class FramebufferDisplay: UIView, ScreenShareDisplay {
     private var framebuffer: VNCFramebuffer?
     private var link: CADisplayLink?
     private(set) var framebufferSize: CGSize = .zero
     var onSizeChange: ((CGSize) -> Void)?
-
-    nonisolated static func markChanged() { changes.set() }
 
     func show(_ framebuffer: VNCFramebuffer) {
         self.framebuffer = framebuffer
@@ -117,7 +114,7 @@ final class FramebufferDisplay: UIView {
             framebufferSize = framebuffer.cgSize
             onSizeChange?(framebufferSize)
         }
-        Self.changes.set()
+        ScreenChanges.mark()
     }
 
     override func didMoveToWindow() {
@@ -132,15 +129,8 @@ final class FramebufferDisplay: UIView {
     }
 
     @objc private func tick() {
-        guard Self.changes.take(), let image = framebuffer?.cgImage else { return }
+        guard ScreenChanges.take(), let image = framebuffer?.cgImage else { return }
         layer.contents = image
-    }
-
-    private final class ChangeFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var changed = false
-        func set() { lock.lock(); changed = true; lock.unlock() }
-        func take() -> Bool { lock.lock(); defer { lock.unlock() }; let was = changed; changed = false; return was }
     }
 }
 

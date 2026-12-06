@@ -19,17 +19,19 @@ final class ScreenShareSession: NSObject, ObservableObject {
     @Published var remembersPassword: Bool
     @Published private(set) var notice: String?
     /// Where the device's screen is drawn.
-    weak var display: FramebufferDisplay?
+    weak var display: (any ScreenShareDisplay)?
     /// A Mac (Apple Remote Desktop sign-in) maps Command and Option differently.
     private(set) var isMac = false
 
+    private let port: UInt16
     private let store = RemoteAccessStore()
     private var connection: VNCConnection?
     private var credentialReply: ((VNCCredential?) -> Void)?
     private var triedSavedPassword = false
 
-    init(target: RemoteTarget) {
+    init(target: RemoteTarget, port: UInt16 = 5900) {
         self.target = target
+        self.port = port
         user = store.screenUser(for: target.id) ?? ""
         remembersPassword = ScreenSharePasswords.read(for: target.id) != nil
         isMac = target.isMac
@@ -39,9 +41,14 @@ final class ScreenShareSession: NSObject, ObservableObject {
     func connect() {
         connection?.delegate = nil
         connection?.disconnect()
-        let settings = VNCConnection.Settings(isDebugLoggingEnabled: false, hostname: target.address, port: 5900,
+        // The input mode must not be .none: with it the library sends the device
+        // no key or pointer event at all. The other modes differ only in which
+        // keyboard shortcuts the library's own Mac view takes, which Covee
+        // doesn't use.
+        let settings = VNCConnection.Settings(isDebugLoggingEnabled: false, hostname: target.address, port: port,
                                               isShared: true, isScalingEnabled: false, useDisplayLink: false,
-                                              inputMode: .none, isClipboardRedirectionEnabled: false,
+                                              inputMode: .forwardKeyboardShortcutsIfNotInUseLocally,
+                                              isClipboardRedirectionEnabled: false,
                                               colorDepth: .depth24Bit, frameEncodings: .default)
         let connection = VNCConnection(settings: settings)
         connection.delegate = self
@@ -101,7 +108,13 @@ final class ScreenShareSession: NSObject, ObservableObject {
 
     func scroll(at point: CGPoint, up: Bool, steps: Int) {
         guard let (x, y) = clamp(point), steps > 0 else { return }
-        connection?.mouseWheel(up ? .up : .down, x: x, y: y, steps: UInt32(min(steps, 20)))
+        // A step of the wheel is a press and a release of the wheel's button.
+        // The library sends the press; the pointer event after it carries the
+        // release.
+        for _ in 0..<min(steps, 20) {
+            connection?.mouseWheel(up ? .up : .down, x: x, y: y, steps: 1)
+            connection?.mouseMove(x: x, y: y)
+        }
     }
 
     /// Types text, holding the given modifier keys.
@@ -115,10 +128,22 @@ final class ScreenShareSession: NSObject, ObservableObject {
             case "\t": keys = [.tab]
             default: keys = VNCKeyCode.keyCodesFrom(characters: String(character))
             }
+            // The iPhone keyboard gives a capital or a symbol with no Shift key.
+            // A keyboard with keys sends Shift around it, and a Mac goes by that
+            // Shift: without it, A arrives as a and ! as 1.
+            let shift = Self.takesShift(character) && !modifiers.contains(.shift)
+            if shift { connection.keyDown(.shift) }
             keys.forEach { connection.keyDown($0) }
             keys.reversed().forEach { connection.keyUp($0) }
+            if shift { connection.keyUp(.shift) }
         }
         modifiers.reversed().forEach { connection.keyUp($0) }
+    }
+
+    /// Whether a US keyboard types the character with Shift held.
+    static func takesShift(_ character: Character) -> Bool {
+        guard let ascii = character.asciiValue else { return false }
+        return (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(ascii) || "~!@#$%^&*()_+{}|:\"<>?".utf8.contains(ascii)
     }
 
     func press(_ key: VNCKeyCode, modifiers: [VNCKeyCode] = []) {
@@ -202,10 +227,34 @@ extension ScreenShareSession: VNCConnectionDelegate {
 
     nonisolated func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer,
                                 x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
-        FramebufferDisplay.markChanged()
+        ScreenChanges.mark()
     }
 
     nonisolated func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {}
+}
+
+/// Where a session's screen is drawn: FramebufferDisplay in the app.
+@MainActor
+protocol ScreenShareDisplay: AnyObject {
+    /// The screen's size in pixels; zero until there is a screen to draw.
+    var framebufferSize: CGSize { get }
+    func show(_ framebuffer: VNCFramebuffer)
+}
+
+/// Whether the screen's pixels changed since it was last drawn. The library
+/// reports changes from its own threads; the display takes them when it draws.
+enum ScreenChanges {
+    private static let flag = Flag()
+
+    static func mark() { flag.set() }
+    static func take() -> Bool { flag.take() }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var changed = false
+        func set() { lock.lock(); changed = true; lock.unlock() }
+        func take() -> Bool { lock.lock(); defer { lock.unlock() }; let was = changed; changed = false; return was }
+    }
 }
 
 /// RoyalVNCKit's answer callback, which it accepts from any thread.

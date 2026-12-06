@@ -3,6 +3,8 @@
 Status: built on 2026-10-25, all three phases.
 - **SSH terminal:** in the Mac and iPhone apps, on swift-nio-ssh rather than Citadel. Citadel's latest release swaps Apple's NIOSSH for a personal fork created in April 2026, which Covee does not take for SSH.
 - **Screen sharing:** on iPhone and iPad, with a copy of RoyalVNCKit in `native/apple/Vendor/RoyalVNC`. The Mac opens macOS Screen Sharing.
+  - Touches and typing reach the other device from 0.1.5 on. Until then the connection was opened with the library's input mode `none`, in which it sends no key or pointer event, so the screen could only be watched.
+  - `native/apple/RemoteTests/ScreenShareTests.swift` runs the session against a screen sharing server in the test and checks every pointer and key event that arrives.
 - **Keyless SSH:** the console's Access policy page offers the rule.
 
 What follows is the proposal as written.

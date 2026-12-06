@@ -6,6 +6,7 @@
 - When two networks use the same address for different devices, Covee reaches the device of the network connected later at another address, shown in the app, and the device's name works as always.
 - `covee setup` gives every new network its own range of device addresses, shown in the summary and in `covee status`, so a device connected to several networks at once doesn't meet the same address in two of them. Networks you already have keep their addresses, through `covee update` too.
 - What Covee remembers about a device for the terminal and screen sharing (the SSH identity it accepted, user names, a saved screen sharing password) is kept per network. Two networks number their devices alike, so before, a device in one network could be offered what was saved for a device in another. What was saved before stays with the network used last.
+- On iPhone and iPad, a shared screen takes your touches and typing. Before, Covee showed the other device's screen but passed on no tap, drag, scroll or key. A capital letter or a symbol from the iPhone keyboard is sent with Shift, as a keyboard with keys sends it, and every step of a scroll is sent whole.
 
 ## 0.1.4 (2026-11-20)
 

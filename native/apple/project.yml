@@ -211,6 +211,8 @@ targets:
       - Remote/SSHIdentity.swift
       - Remote/RemoteAccessStore.swift
       - Remote/RemoteTarget.swift
+      # The screen sharing session without its view, which needs UIKit.
+      - Remote/ScreenShare/ScreenShareSession.swift
       - Shared/ProviderStatus.swift
       - Shared/ClientConfiguration.swift
     settings:
@@ -224,6 +226,8 @@ targets:
         product: NIOCore
       - package: swift-nio
         product: NIOPosix
+      - package: RoyalVNC
+        product: RoyalVNCKit
 schemes:
   Covee-macOS:
     build:

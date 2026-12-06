@@ -90,7 +90,8 @@ def build(platform, report, configuration):
 
 def test(report, configuration):
     # Unhosted unit bundles; these tests never save or start a VPN. The remote
-    # access tests run an SSH server on 127.0.0.1 in the test itself.
+    # access tests run an SSH server and a screen sharing server on 127.0.0.1
+    # in the test itself.
     for scheme in ("CoveeCoreTests", "CoveePacketTunnelTests", "CoveeRemoteTests"):
         run(["xcodebuild", "-project", str(APPLE / "Covee.xcodeproj"), "-scheme", scheme,
              "-configuration", configuration,
