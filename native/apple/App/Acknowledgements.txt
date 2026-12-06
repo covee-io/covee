@@ -4,7 +4,7 @@ Covee is open source under the Apache License 2.0: https://github.com/covee-io/c
 It includes the following software, each under its own license, reproduced below.
 
 ========================================================================
-Go standard library (go1.26.1)
+Go standard library (go1.26.11)
 ========================================================================
 Copyright 2009 The Go Authors.
 
