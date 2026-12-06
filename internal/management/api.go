@@ -83,6 +83,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, policyDTO(out))
 	case path == "policy" && r.Method == "PUT":
 		s.setPolicy(w, r)
+	case path == "access" && r.Method == "GET":
+		s.getAccess(w, r)
+	case path == "access/rules" && r.Method == "POST":
+		s.changeRule(w, r, true)
+	case path == "access/rules/remove" && r.Method == "POST":
+		s.changeRule(w, r, false)
 	case path == "gateway" && r.Method == "GET":
 		s.getGateway(w, r)
 	case path == "gateway" && r.Method == "PUT":

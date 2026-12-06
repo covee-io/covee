@@ -41,8 +41,18 @@ func (c Config) controlURL() string {
 	return "https://" + u.Host
 }
 
+// network describes the network for the Settings page: where its coordinator
+// and this console are, how administrators sign in, and which services of the
+// server are turned on.
 func (s *Server) network(w http.ResponseWriter) {
-	respond(w, 200, map[string]any{"controlURL": s.config.controlURL()})
+	respond(w, 200, map[string]any{
+		"controlURL":  s.config.controlURL(),
+		"consoleURLs": append([]string{s.config.PublicURL}, s.config.AdditionalOrigins...),
+		"signIn":      s.config.mode(),
+		"signInLabel": s.config.OIDCLabel,
+		"gateway":     s.gateway != nil,
+		"hosts":       s.hosts != nil,
+	})
 }
 
 // isExitRoute reports whether prefix is one of the two default routes an exit node offers.

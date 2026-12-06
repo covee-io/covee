@@ -64,7 +64,7 @@ Covee for Mac and iPhone can open a terminal on another device in the network, o
 sudo tailscale set --ssh
 ```
 
-Then allow it in the policy's `ssh` list. The console's **Access policy** page has this rule ready to copy; it lets everyone sign in as any user but root to servers tagged `tag:server`:
+Then allow it in the policy's `ssh` list. The console's **Access** page has this rule ready to copy, under **Policy text**; it lets everyone sign in as any user but root to servers tagged `tag:server`:
 
 ```json
 {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:server"], "users": ["autogroup:nonroot"]}
@@ -72,22 +72,33 @@ Then allow it in the policy's `ssh` list. The console's **Access policy** page h
 
 ## Servers and machines without a person
 
-In the admin console, open **Devices → Add a device** and choose **A server or other machine**. The console makes a one-time key owned by a tag (such as `tag:server`) and shows the commands to run on the machine; it can also let everyone in the network reach the new machine. From your computer, `covee device token <network> --tag server` makes the same kind of key and prints the command to run; then allow the tag on the console's **Access policy** page.
+In the admin console, open **Devices → Add a device** and choose **A server or other machine**. The console makes a one-time key owned by a tag (such as `tag:server`) and shows the commands to run on the machine; it can also let everyone in the network reach the new machine. From your computer, `covee device token <network> --tag server` makes the same kind of key and prints the command to run; then allow the tag on the console's **Access** page.
 
 A tagged machine stays connected until you remove it. Devices of people sign in again when the network's device period ends (30 days).
 
 ## Let devices reach each other
 
-A new network allows no traffic between devices: each device reaches the network's own services, such as the console, but no other device, until an administrator allows it on the console's **Access policy** page. For example, this rule lets every person's devices reach each other on every port:
+A new network allows no traffic between devices: each device reaches the network's own services, such as the console, but no other device, until an administrator allows it on the console's **Access** page. The console's **Home** page says so while it is the case.
+
+**Access** lists the network's rules in plain words, and has a switch for each common choice:
+
+- **Everyone's devices can reach each other**: every person's devices reach everyone else's, on every port.
+- **People can reach their own devices**: each person reaches the devices they signed in themselves, and nobody else's.
+- **Everyone can reach servers**: one switch for each tag your machines joined with.
+- **Everyone can use exit nodes**: people may send their internet traffic through an exit node you approved.
+
+**Add a rule** makes a rule of your own: who it is for (everyone, chosen people, or devices with a tag), what they reach (everyone's devices, their own, devices with a tag, an address or a range of addresses, or the internet through an exit node), and on which ports. A change takes effect at once. The coordinator checks it first, and a rule it does not accept is not saved.
+
+The rules are the `grants` list of the network's policy. **Policy text**, on the same page, shows the whole policy, for what a rule on the page can't say, such as the `ssh` list. As text, the first switch above is this rule:
 
 ```json
 {"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]}
 ```
 
-Add it to the `grants` list in the policy, next to the rules Covee keeps there for the console, servers, shared networks and the gateway. Rules use [Tailscale's policy syntax](https://tailscale.com/kb/1324/grants), as Headscale implements it, and the console checks a policy before saving it.
+Rules use [Tailscale's policy syntax](https://tailscale.com/kb/1324/grants), as Headscale implements it, and the console checks a policy before saving it. The rules Covee keeps for the network's own devices and for the gateway are marked on the page, and change where they come from, not there.
 
 ## Exit nodes and shared local networks
 
-A device can offer itself as an **exit node**, so others send their internet traffic through it, or share a **local network** behind it (such as a home or office network). An administrator approves this in the console (**Manage** on the device), and can let everyone use it.
+A device can offer itself as an **exit node**, so others send their internet traffic through it, or share a **local network** behind it (such as a home or office network). An administrator approves this in the console, and can let everyone use it: **Home** and **Devices** say when a device waits for approval, and **Review** opens it.
 
 Next: [reach private networks through the gateway](gateway.md).

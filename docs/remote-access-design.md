@@ -5,7 +5,7 @@ Status: built on 2026-10-25, all three phases.
 - **Screen sharing:** on iPhone and iPad, with a copy of RoyalVNCKit in `native/apple/Vendor/RoyalVNC`. The Mac opens macOS Screen Sharing.
   - Touches and typing reach the other device from 0.1.5 on. Until then the connection was opened with the library's input mode `none`, in which it sends no key or pointer event, so the screen could only be watched.
   - `native/apple/RemoteTests/ScreenShareTests.swift` runs the session against a screen sharing server in the test and checks every pointer and key event that arrives.
-- **Keyless SSH:** the console's Access policy page offers the rule.
+- **Keyless SSH:** the console's Access page offers the rule, under Policy text.
 
 What follows is the proposal as written.
 
@@ -46,7 +46,7 @@ Effort: 2 to 3 days for both apps with tests. No new libraries and no App Review
 - **Keys.** The app makes one SSH key per device, a P-256 key held in the Secure Enclave, so it never leaves the device. **Copy public key** handles manual setup. **Install my key** signs in once with a password and appends the key to `~/.ssh/authorized_keys`.
 - **Host keys.** A server running Tailscale SSH is checked against the host keys the coordinator publishes for it, so there is no "trust this server?" prompt. For other servers, the app trusts the key on first use, keeps it per device, and stops with a clear warning if it changes.
 - **Keyless SSH to servers (Tailscale SSH).** A Linux server running the standard Tailscale client with `tailscale set --ssh` lets network members in by identity, with no keys and no passwords. Headscale 0.29.4, the version Covee runs, supports the policy's `ssh` section with the `accept` and `check` actions. Covee would add three things:
-  - an SSH rule template on the console's Access policy page, for example `{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:server"], "users": ["autogroup:nonroot"]}`;
+  - an SSH rule template on the console's Access page (Policy text), for example `{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:server"], "users": ["autogroup:nonroot"]}`;
   - the server step in the guide;
   - a policy check in tests.
 

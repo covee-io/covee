@@ -64,7 +64,7 @@ covee console <network>    # the admin console, through an SSH tunnel
 
 The admin console opens at `https://localhost:8444`; your browser warns about its private certificate the first time, which is expected. Sign in with an administrator account. Devices in the network can also open it at `https://console.<suffix>`, with a normal certificate.
 
-A new network allows no traffic between devices until you add a rule for it in the console. [Connect your devices](devices.md) shows how.
+A new network allows no traffic between devices until you turn on a rule for it on the console's **Access** page. [Connect your devices](devices.md) shows how.
 
 ## Moving to another server
 

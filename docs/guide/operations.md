@@ -19,7 +19,7 @@ covee console <network>    # the admin console, through an SSH tunnel
 
 ## Devices and access
 
-The admin console's **Devices** page lists every device, lets you rename, expire or remove one, and approve the exit nodes and local networks devices offer. **Access policy** holds the network's rules (who may reach what; see [Let devices reach each other](devices.md#let-devices-reach-each-other)); **Gateway** what goes through the gateway; **Activity** every change made in the console.
+The admin console's **Home** page says what needs an administrator: a device waiting for approval, devices whose sign-in expired, or a network whose devices can't reach each other yet. **Devices** lists every device, lets you rename one, sign it out or remove it, and approve the exit nodes and local networks devices offer. **Access** holds the network's rules (who may reach what; see [Let devices reach each other](devices.md#let-devices-reach-each-other)); **Gateway** what goes through the gateway; **Activity** every change made in the console. **Settings** shows what the network is, and the `covee` command for each thing that changes on the server itself.
 
 ## Updates
 

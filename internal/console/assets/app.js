@@ -5,15 +5,17 @@
   const page = $('#page');
   const dialog = $('#dialog');
   const dialogContent = $('#dialog-content');
-  const routes = ['overview', 'devices', 'users', 'keys', 'gateway', 'hosts', 'policy', 'audit'];
+  const routes = ['overview', 'devices', 'users', 'policy', 'gateway', 'hosts', 'keys', 'audit', 'settings'];
+  // The navigation, in the order of what an administrator comes here to do.
+  const navigation = [['', ['overview']], ['Network', ['devices', 'users', 'policy']], ['Services', ['gateway', 'hosts']], ['Admin', ['keys', 'audit', 'settings']]];
   const keyLifetimes = [['1 hour', 1], ['1 day', 24], ['7 days', 168], ['30 days', 720], ['90 days', 2160]];
   const isDefaultRoute = route => route === '0.0.0.0/0' || route === '::/0';
   const hostLabel = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
   const ipv4Network = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}\/(3[0-2]|[12]?\d)$/;
   const ipv6Network = /^[0-9a-f:]+\/(12[0-8]|1[01]\d|[1-9]?\d)$/i;
 
-  const titles = { overview: 'Overview', devices: 'Devices', users: 'Users', keys: 'Device keys', gateway: 'Gateway', hosts: 'Hosts', policy: 'Access policy', audit: 'Activity' };
-  const state = { authenticated: false, canWrite: false, authMode: '', csrf: '', generation: 0, route: 'overview', epoch: 0, dirty: false, policy: '', revision: '', userId: '' };
+  const titles = { overview: 'Home', devices: 'Devices', users: 'People', keys: 'Device keys', gateway: 'Gateway', hosts: 'Hosts', policy: 'Access', audit: 'Activity', settings: 'Settings' };
+  const state = { authenticated: false, canWrite: false, authMode: '', csrf: '', generation: 0, route: 'overview', epoch: 0, dirty: false, policy: '', revision: '', userId: '', access: null, accessTab: 'rules', deviceFilter: 'all' };
   let dialogOrigin = null;
   let dialogLocked = false;
   let secretOpen = false;
@@ -21,10 +23,10 @@
 
   // Icons are local vector shapes. API values are always inserted as text.
   const shapes = {
-    overview: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M3 14h7v7H3z', 'M14 14h7v7h-7z'],
+    overview: ['M3 11l9-8 9 8', 'M5 9.5V21h14V9.5', 'M10 21v-6h4v6'],
     devices: ['M3 4h18v12H3z', 'M8 21h8', 'M12 16v5'],
     users: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M16 3a4 4 0 0 1 0 8', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0'],
-    keys: ['M14 10a5 5 0 1 0-4 4L21 3', 'M17 7l3 3', 'M14 10l3 3'],
+    keys: ['M12 16.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0', 'M10.7 13.3L20 4', 'M16 8l3 3', 'M18.5 5.5L21 8'],
     policy: ['M12 3l8 4v5c0 5-8 9-8 9s-8-4-8-9V7z', 'M9 12l2 2 4-4'],
     gateway: ['M4 12h11', 'M11 7l5 5-5 5', 'M20 4v16'],
     hosts: ['M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0', 'M3 12h18', 'M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9', 'M12 3c-2.5 2.5-3.8 5.5-3.8 9s1.3 6.5 3.8 9'],
@@ -39,6 +41,13 @@
     clock: ['M12 8v4l3 2', 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0'],
     check: ['M5 12l4 4L19 6'],
     network: ['M12 3v6', 'M5 15v-3h14v3', 'M12 12V9', 'M9 3h6v6H9z', 'M2 15h6v6H2z', 'M16 15h6v6h-6z'],
+    settings: ['M4 6h9', 'M17 6h3', 'M17 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0', 'M4 12h3', 'M11 12h9', 'M11 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0', 'M4 18h11', 'M19 18h1', 'M19 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0'],
+    chevron: ['M9 6l6 6-6 6'],
+    exit: ['M12 15V3', 'M8 7l4-4 4 4', 'M5 12v8h14v-8'],
+    text: ['M8 7l-5 5 5 5', 'M16 7l5 5-5 5', 'M14 4l-4 16'],
+    server: ['M3 4h18v7H3z', 'M3 13h18v7H3z', 'M7 7.5h.01', 'M7 16.5h.01'],
+    phone: ['M7 2h10v20H7z', 'M11 18h2'],
+    laptop: ['M4 5h16v11H4z', 'M2 20h20'],
   };
 
   function el(tag, className, text) {
@@ -110,7 +119,7 @@
     return detail && detail !== name ? name + ' · ' + detail : name;
   }
   function deviceStatus(device) {
-    if (device.expired) return badge('Expired', 'warning');
+    if (device.expired) return badge('Sign-in expired', 'warning');
     const node = badge(device.online ? 'Online' : 'Offline', device.online ? 'success' : '');
     if (device.online) node.prepend(el('span', 'status-dot'));
     return node;
@@ -171,6 +180,9 @@
     state.policy = '';
     state.revision = '';
     state.userId = '';
+    state.access = null;
+    state.accessTab = 'rules';
+    state.deviceFilter = 'all';
     closeDialog(true);
     page.replaceChildren();
     $('#app').hidden = true;
@@ -181,6 +193,7 @@
     error.textContent = message;
     error.hidden = !message;
     $('#session-identity').textContent = '';
+    showNetwork('');
     if (state.authMode === 'token') $('#login-token').focus();
   }
 
@@ -196,6 +209,17 @@
     $('#boot').hidden = true;
     $('#app').hidden = false;
     loadRoute(routeFromLocation());
+    // Which network this console manages: someone with several networks has several consoles.
+    const generation = state.generation;
+    api('/api/network').then(network => { if (state.authenticated && state.generation === generation) showNetwork(network.controlURL); }).catch(() => {});
+  }
+
+  function showNetwork(controlURL) {
+    const node = $('#network-name');
+    if (!node) return;
+    let host = '';
+    try { host = new URL(controlURL).host; } catch { host = ''; }
+    node.textContent = host || 'Your network';
   }
 
   function routeFromLocation() {
@@ -221,8 +245,7 @@
   function heading(route, description, action = null) {
     const node = el('div', 'page-heading');
     const copy = el('div');
-    if (route === 'overview') copy.append(el('span', 'eyebrow', 'YOUR PRIVATE NETWORK'));
-    copy.append(el('h1', '', route === 'overview' ? 'A home for your connections.' : titles[route]), el('p', '', description));
+    copy.append(el('h1', '', titles[route]), el('p', '', description));
     const actions = el('div', 'heading-actions');
     actions.append(button('Refresh', refresh, 'quiet', 'refresh'));
     if (action) actions.append(action);
@@ -257,10 +280,18 @@
     return wrap;
   }
 
+  // A person's mark is their initials, in a colour of their own.
+  function initials(name) {
+    const parts = String(name).replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean);
+    return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
+  }
+  function tone(name) { let sum = 0; for (const letter of String(name)) sum = (sum * 31 + letter.codePointAt(0)) % 997; return sum % 6; }
+
   function identity(name, description, kind = 'devices') {
     const node = el('div', 'identity');
-    const mark = el('span', 'identity-icon');
-    mark.append(icon(kind));
+    const mark = el('span', 'identity-icon ' + kind);
+    if (kind === 'person') { mark.textContent = initials(name); mark.classList.add('tone-' + tone(name)); }
+    else mark.append(icon(kind));
     const text = el('div');
     text.append(el('div', 'identity-name', name));
     if (description) text.append(el('div', 'identity-detail', description));
@@ -289,9 +320,10 @@
     return node;
   }
 
-  function banner(text, kind = '') {
+  function banner(text, kind = '', action = null) {
     const node = el('div', 'banner ' + kind); node.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     node.append(icon(kind === 'success' ? 'check' : 'alert'), el('span', '', text));
+    if (action) node.append(action);
     return node;
   }
 
@@ -300,6 +332,7 @@
 
   async function loadRoute(route) {
     const epoch = ++state.epoch;
+    if (route !== state.route) state.accessTab = 'rules';
     state.route = route;
     for (const node of $('#navigation').children) {
       if (node.dataset.route === route) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current');
@@ -322,61 +355,120 @@
 
   const current = (epoch) => epoch === state.epoch && state.authenticated;
   const descriptions = {
-    overview: 'People, devices, and access. All in one place.',
-    devices: 'See the devices in your network and manage their access.',
-    users: 'The people who can enroll devices in your network.',
+    overview: 'How your network is doing, and what needs you.',
+    devices: 'Every device in your network. Rename one, approve what it shares, or remove it.',
+    users: 'The people whose devices are in your network.',
     keys: 'Keys that add servers and computers to your network.',
     gateway: 'Choose what your devices reach through the gateway, and who may.',
     hosts: 'Give a service on one of your devices its own address, for devices in this network.',
-    policy: 'Choose which connections your network allows.',
+    policy: 'Who can reach what. Nothing is allowed until a rule allows it.',
     audit: 'A record of changes made through this console.',
+    settings: 'What this network is, and where each thing about it is changed.',
   };
 
-  function metric(label, value, detail, kind, status = false) {
-    const node = el('div', 'metric');
-    const labelNode = el('div', 'metric-label', label); labelNode.append(icon(kind));
-    const detailNode = el('div', 'metric-detail');
-    if (status) detailNode.append(el('span', 'status-dot'));
-    detailNode.append(el('span', '', detail));
-    node.append(labelNode, el('div', 'metric-value', value), detailNode);
+  function stat(label, value, kind) {
+    const node = el('div', 'stat');
+    const mark = el('span', 'stat-icon ' + kind); mark.append(icon(kind));
+    const text = el('div');
+    text.append(el('div', 'stat-value', value), el('div', 'stat-label', label));
+    node.append(mark, text);
+    return node;
+  }
+
+  const plural = (count, one, many) => count + ' ' + (count === 1 ? one : many);
+  const everyone = 'autogroup:member';
+  // What a device offers that nobody approved yet.
+  const waitingRoutes = device => (device.availableRoutes || []).filter(route => !(device.approvedRoutes || []).includes(route));
+  // "an exit node and 192.168.1.0/24"
+  function sharesText(routes) {
+    const parts = [];
+    if (routes.some(isDefaultRoute)) parts.push('an exit node');
+    const networks = routes.filter(route => !isDefaultRoute(route));
+    if (networks.length) parts.push(networks.length > 2 ? networks.length + ' local networks' : (networks.length === 1 ? 'the local network ' : 'the local networks ') + networks.join(' and '));
+    return parts.join(' and ');
+  }
+  // Whether a rule lets people's devices reach other devices of people.
+  const peopleReachDevices = rules => rules.some(rule => rule.dst.some(name => name === everyone || name === 'autogroup:self' || name === '*'));
+
+  // What only an administrator can decide, most pressing first.
+  function attention(devices, access) {
+    const items = [];
+    for (const device of devices || []) {
+      const waiting = waitingRoutes(device);
+      if (waiting.length) items.push({ tone: 'warning', kind: 'exit', title: deviceName(device) + ' offers ' + sharesText(waiting), detail: 'Nothing uses it until you approve it.', label: 'Review', run: () => manageDevice(device) });
+    }
+    if (access && access.readable && devices && devices.length > 1 && !peopleReachDevices(access.rules)) items.push({ tone: 'warning', kind: 'policy', title: 'Devices can’t reach each other yet', detail: 'A network allows nothing between devices until a rule allows it.', label: 'Choose who can reach what', run: () => navigate('policy') });
+    const out = (devices || []).filter(device => device.expired);
+    if (out.length) items.push({ tone: '', kind: 'clock', title: plural(out.length, 'device needs', 'devices need') + ' to sign in again', detail: 'Their sign-in expired. Each connects again when its owner signs in on it.', label: 'Show', run: () => { state.deviceFilter = 'expired'; navigate('devices'); } });
+    return items;
+  }
+
+  function shortcut(kind, title, detail, run, writes = false) {
+    const node = el('button', 'shortcut'); node.type = 'button';
+    const mark = el('span', 'shortcut-icon'); mark.append(icon(kind));
+    const text = el('span', 'shortcut-text');
+    text.append(el('span', 'shortcut-title', title), el('span', 'shortcut-detail', detail));
+    const arrow = el('span', 'shortcut-arrow'); arrow.append(icon('chevron'));
+    node.append(mark, text, arrow);
+    node.disabled = writes && !state.canWrite;
+    if (node.disabled) node.title = 'Your role permits viewing only';
+    node.addEventListener('click', () => { if (!node.disabled) run(); });
     return node;
   }
 
   async function overview(epoch) {
-    const [deviceResult, userResult, policyResult] = await Promise.allSettled([api('/api/devices'), api('/api/users'), api('/api/policy')]);
+    const [deviceResult, userResult, accessResult] = await Promise.allSettled([api('/api/devices'), api('/api/users'), api('/api/access')]);
     if (!current(epoch)) return;
     const devices = deviceResult.status === 'fulfilled' ? deviceResult.value.devices || [] : null;
     const users = userResult.status === 'fulfilled' ? userResult.value.users || [] : null;
-    const policy = policyResult.status === 'fulfilled' ? policyResult.value : null;
+    const access = accessResult.status === 'fulfilled' ? accessResult.value : null;
     const online = devices && devices.filter(d => d.online && !d.expired).length;
-    const nodes = [heading('overview', descriptions.overview, writeButton('Enroll a device', () => createKey(users), 'primary', 'plus'))];
-    if (!devices || !users || !policy) nodes.push(banner('Some network information is unavailable. Refresh to try again.', 'error'));
-    const metrics = el('div', 'overview-grid');
-    metrics.append(metric('Connected now', devices ? online : '—', devices ? online + ' online devices' : 'Device information unavailable', 'network', !!online), metric('Devices', devices ? devices.length : '—', devices ? devices.filter(d => d.expired).length + ' with expired access' : 'Device information unavailable', 'devices'), metric('People', users ? users.length : '—', users ? 'Registered network users' : 'User information unavailable', 'users'));
-    nodes.push(metrics);
-    const lower = el('div', 'overview-lower');
-    const devicePanel = panel('Your devices', 'A look at your latest connections', button('View all', () => navigate('devices'), 'quiet small', 'arrow'));
+    const nodes = [heading('overview', descriptions.overview, writeButton('Add a device', () => createKey(users), 'primary', 'plus'))];
+    if (!devices || !users || !access) nodes.push(banner('Some network information is unavailable. Refresh to try again.', 'error'));
+
+    const summary = el('section', 'summary');
+    const headline = el('div', 'summary-headline');
+    headline.append(el('div', 'summary-status', !devices ? 'Device information unavailable' : !devices.length ? 'No devices yet' : online + ' of ' + devices.length + ' devices online'),
+      el('p', '', !devices ? 'Refresh to try again.' : !devices.length ? 'Install the Covee app on a Mac or iPhone and sign in, or add a server.' : 'Status is as of the last refresh.'));
+    const stats = el('div', 'summary-stats');
+    stats.append(stat('Online now', devices ? online : '—', 'network'), stat('Devices', devices ? devices.length : '—', 'devices'), stat('People', users ? users.length : '—', 'users'), stat('Access rules', access && access.readable ? access.rules.length : '—', 'policy'));
+    summary.append(headline, stats);
+    nodes.push(summary);
+
+    const todo = attention(devices, access);
+    const needs = panel(todo.length ? 'Needs you' : 'Nothing needs you', todo.length ? 'Things only an administrator can decide.' : devices && access ? 'Everything runs as you set it.' : '');
+    needs.classList.add('needs');
+    if (!todo.length) needs.classList.add('clear');
+    if (todo.length) {
+      const list = el('div', 'todo-list');
+      for (const item of todo) {
+        const row = el('div', 'todo ' + item.tone);
+        const mark = el('span', 'todo-icon'); mark.append(icon(item.kind));
+        const text = el('div', 'todo-text'); text.append(el('div', 'todo-title', item.title), el('div', 'todo-detail', item.detail));
+        row.append(mark, text, button(item.label, item.run, 'small'));
+        list.append(row);
+      }
+      needs.append(list);
+    }
+    nodes.push(needs);
+
+    const lower = el('div', 'home-lower');
+    const devicePanel = panel('Devices', 'Seen most recently', button('View all', () => navigate('devices'), 'quiet small', 'arrow'));
     if (!devices) devicePanel.append(unavailable(deviceResult.reason));
     else if (!devices.length) devicePanel.append(empty('Your network starts here', 'Install the Covee app on a Mac or iPhone and sign in, or add a server.', 'devices', writeButton('Add a device', () => createKey(users), 'primary')));
     else {
       const latest = [...devices].sort((a, b) => (Date.parse(b.lastSeen) || 0) - (Date.parse(a.lastSeen) || 0)).slice(0, 6);
       devicePanel.append(deviceTable(latest, true));
-      devicePanel.append(foot('Status is a snapshot of the last refresh.'));
     }
-    const side = el('div', 'stack');
-    const invite = el('section', 'callout-panel');
-    const mark = el('div', 'callout-icon'); mark.append(icon('plus'));
-    invite.append(mark, el('h2', '', 'Make room for another connection.'), el('p', '', 'Add a server, an exit node, or a machine that reaches a local network. Covee gives you the commands to run.'), writeButton('Add a device', () => createKey(users), '', 'arrow'));
-    const policyPanel = panel('Access, on your terms');
-    const policyBody = el('div', 'panel-body policy-summary');
-    if (policy) {
-      policyBody.append(el('p', '', 'Your network policy is available to review and edit. Changes take effect when you save.'));
-      if (policy.updatedAt) policyBody.append(el('p', '', 'Last updated ' + friendlyDate(policy.updatedAt)));
-      policyBody.append(button('Review policy', () => navigate('policy'), 'quiet small', 'policy'));
-    } else policyBody.append(el('p', '', 'Policy information is currently unavailable.'), button('Try again', refresh, 'small'));
-    policyPanel.append(policyBody);
-    side.append(invite, policyPanel);
-    lower.append(devicePanel, side);
+    const change = panel('Change something');
+    const links = el('div', 'shortcut-list');
+    links.append(shortcut('plus', 'Add a server or computer', 'Get a key and the commands that join it.', () => createKey(users), true),
+      shortcut('policy', 'Choose who can reach what', 'Turn common rules on, or add your own.', () => navigate('policy')),
+      shortcut('gateway', 'Reach a private network', 'Send chosen addresses through the gateway.', () => navigate('gateway')),
+      shortcut('hosts', 'Give a service an address', 'Open a service on a device by name.', () => navigate('hosts')),
+      shortcut('settings', 'See every setting', 'What changes here, and what with the covee command.', () => navigate('settings')));
+    change.append(links);
+    lower.append(devicePanel, change);
     nodes.push(lower);
     page.replaceChildren(...nodes);
   }
@@ -385,6 +477,12 @@
   function deviceOwner(device) {
     if (device.tags?.length && !device.userName) return device.tags.join(', ');
     return device.userName || 'User ' + device.userId;
+  }
+
+  // What the device is, for its picture: nothing else depends on it.
+  function deviceKind(device) {
+    if (device.tags?.length && !device.userName) return 'server';
+    return /iphone|ipad|phone|pixel|galaxy|android/i.test((device.hostname || '') + ' ' + (device.name || '')) ? 'phone' : 'laptop';
   }
 
   function routeBadges(device) {
@@ -406,18 +504,29 @@
       const row = el('tr');
       const status = el('div', 'tag-list'); status.append(deviceStatus(device));
       if (!compact) for (const text of routeBadges(device)) status.append(badge(text[0], text[1]));
-      row.append(cell(identity(deviceName(device), compact ? deviceOwner(device) : device.hostname)), cell(status));
+      const name = deviceName(device);
+      const detail = compact || !device.hostname || device.hostname === name ? deviceOwner(device) : deviceOwner(device) + ' · ' + device.hostname;
+      row.append(cell(identity(name, detail, deviceKind(device))), cell(status));
       if (!compact) {
-        row.append(cell(deviceOwner(device)));
         const ips = el('div', 'ip-list mono'); for (const ip of device.ips || []) ips.append(el('span', '', ip));
         row.append(cell(ips.childNodes.length ? ips : '—'));
       }
-      row.append(cell(ago(device.lastSeen)));
-      row.append(cell(button('Manage', () => manageDevice(device), 'quiet small'), 'action-cell'));
+      row.append(cell(ago(device.lastSeen), 'nowrap'));
+      row.append(cell(button('Manage', () => manageDevice(device), 'small'), 'action-cell'));
       return row;
     });
-    return table(compact ? ['Device', 'Status', 'Last seen', 'Actions'] : ['Device', 'Status', 'Owner', 'Addresses', 'Last seen', 'Actions'], rows, 'Network devices');
+    const list = table(compact ? ['Device', 'Status', 'Last seen', ''] : ['Device', 'Status', 'Addresses', 'Last seen', ''], rows, 'Network devices');
+    list.classList.add(compact ? 'recent' : 'inventory');
+    return list;
   }
+
+  const deviceFilters = [
+    ['all', 'All', () => true],
+    ['online', 'Online', device => device.online && !device.expired],
+    ['approve', 'To approve', device => waitingRoutes(device).length > 0],
+    ['expired', 'Sign-in expired', device => !!device.expired],
+    ['servers', 'Servers', device => deviceKind(device) === 'server'],
+  ];
 
   async function devicesView(epoch) {
     const data = await api('/api/devices');
@@ -428,39 +537,58 @@
     const search = el('div', 'search-box');
     const input = el('input'); input.type = 'search'; input.placeholder = 'Find a device, person, or address'; input.setAttribute('aria-label', 'Search devices');
     search.append(icon('search'), input);
+    const chips = el('div', 'chips'); chips.setAttribute('role', 'group'); chips.setAttribute('aria-label', 'Which devices to show');
     const count = el('span', 'result-count');
-    toolbar.append(search, count);
+    toolbar.append(search, chips, count);
     const results = el('div');
+    if (!deviceFilters.some(filter => filter[0] === state.deviceFilter)) state.deviceFilter = 'all';
     function render() {
       const term = input.value.trim().toLowerCase();
-      const filtered = devices.filter(d => [d.name, d.hostname, d.userName, ...(d.ips || []), ...(d.tags || [])].join(' ').toLowerCase().includes(term));
+      const shown = deviceFilters.find(filter => filter[0] === state.deviceFilter)[2];
+      const filtered = devices.filter(d => shown(d) && [d.name, d.hostname, d.userName, ...(d.ips || []), ...(d.tags || [])].join(' ').toLowerCase().includes(term));
       count.textContent = filtered.length + ' of ' + devices.length + ' devices';
+      chips.replaceChildren(...deviceFilters.map(([id, label, matches]) => {
+        const chip = button(label, () => { state.deviceFilter = id; render(); }, 'chip');
+        chip.append(el('span', 'chip-count', devices.filter(matches).length));
+        chip.setAttribute('aria-pressed', String(id === state.deviceFilter));
+        return chip;
+      }));
       if (filtered.length) results.replaceChildren(deviceTable(filtered));
       else if (term) results.replaceChildren(empty('No devices match your search', 'Try another name, owner, or address.', 'search'));
+      else if (devices.length) results.replaceChildren(empty('No devices here', 'Nothing matches “' + deviceFilters.find(filter => filter[0] === state.deviceFilter)[1] + '” right now.', 'devices', button('Show all devices', () => { state.deviceFilter = 'all'; render(); })));
       else results.replaceChildren(empty('No devices yet', 'Install the Covee app on a Mac or iPhone, or add a server.', 'devices', writeButton('Add a device', () => createKey(), 'primary')));
     }
     input.addEventListener('input', render);
     render();
     section.append(toolbar, results, foot('Device status is a snapshot. Refresh to see new connections.'));
-    page.replaceChildren(heading('devices', descriptions.devices, writeButton('Add a device', () => createKey(), 'primary', 'plus')), section);
+    const parts = [heading('devices', descriptions.devices, writeButton('Add a device', () => createKey(), 'primary', 'plus'))];
+    for (const device of devices.filter(d => waitingRoutes(d).length)) parts.push(banner(deviceName(device) + ' offers ' + sharesText(waitingRoutes(device)) + '. Nothing uses it until you approve it.', 'warning', button('Review', () => manageDevice(device), 'small')));
+    page.replaceChildren(...parts, section);
   }
 
   async function usersView(epoch) {
-    const data = await api('/api/users');
+    const [data, found] = await Promise.all([api('/api/users'), api('/api/devices').catch(() => null)]);
     if (!current(epoch)) return;
     const users = data.users || [];
-    const section = panel('Network users', users.length + (users.length === 1 ? ' person' : ' people'));
-    if (!users.length) section.append(empty('Start with a person', 'Add a user to give your devices an owner.', 'users', writeButton('Add your first user', createUser, 'primary')));
+    const inventory = Array.isArray(found?.devices) ? found.devices : null;
+    const owned = new Map();
+    for (const device of inventory || []) if (!device.tags?.length) owned.set(String(device.userId), (owned.get(String(device.userId)) || 0) + 1);
+    const section = panel('Network users', plural(users.length, 'person', 'people'));
+    if (!users.length) section.append(empty('Nobody yet', 'People appear here when they sign in with the Covee app. You can also add someone by hand, to own a computer that joins with a key.', 'users', writeButton('Add your first user', createUser, 'primary')));
     else {
       const rows = users.map(user => {
         const row = el('tr');
         const actions = el('div', 'button-row');
         actions.append(writeButton('Create key', () => { state.userId = String(user.id); createKey(users); }, 'quiet small'), writeButton('Remove', () => confirmUserDelete(user), 'quiet small'));
-        row.append(cell(identity(userName(user), user.email ? '' : user.name, 'users')), cell(user.email), cell(friendlyDate(user.createdAt)), cell(actions, 'action-cell'));
+        const name = userName(user);
+        // The second line tells two people with one name apart: the email, or the account name of someone without one.
+        const detail = user.email ? (user.email === name ? '' : user.email) : (user.name === name ? '' : user.name);
+        row.append(cell(identity(name, detail, 'person')), cell(inventory ? plural(owned.get(String(user.id)) || 0, 'device', 'devices') : '—'), cell(friendlyDate(user.createdAt)), cell(actions, 'action-cell'));
         return row;
       });
-      section.append(table(['Person', 'Email', 'Added', 'Actions'], rows, 'Network users'));
+      section.append(table(['Person', 'Devices', 'Added', ''], rows, 'Network users'));
     }
+    section.append(foot('Someone who signs in with the Covee app is added on their own. Add a user by hand only for a computer that joins with a key.', 'users'));
     page.replaceChildren(heading('users', descriptions.users, writeButton('Add user', createUser, 'primary', 'plus')), section);
   }
 
@@ -511,9 +639,229 @@
     await render();
   }
 
-  async function policyView(epoch) {
-    const data = await api('/api/policy');
+  // --- Access: who can reach what ---------------------------------------------
+  //
+  // The rules are the policy's grants. The server adds or removes one at a
+  // time and answers with the rules as they are now; the policy text is the
+  // second tab, for everything a rule here can't say.
+
+  const sameList = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+  const sameRule = (a, b) => sameList(a.src, b.src) && sameList(a.dst, b.dst) && sameList(a.ip, b.ip);
+  const tagName = tag => tag === 'tag:server' ? 'servers' : 'devices tagged ' + tag.slice(4);
+  const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
+  // How a rule names a person: their account name, with @ when it has none.
+  const personToken = user => user.name.includes('@') ? user.name : user.name + '@';
+
+  // A name of a rule in words: who the rule is for, or what they reach.
+  function ruleName(name, reached, people) {
+    if (name === everyone) return reached ? 'everyone’s devices' : 'Everyone';
+    if (name === 'autogroup:self') return 'their own devices';
+    if (name === 'autogroup:internet') return 'the internet, through an exit node';
+    if (name === 'autogroup:tagged') return reached ? 'servers and other tagged devices' : 'Servers and other tagged devices';
+    if (name === '*') return reached ? 'everything' : 'Any device';
+    if (name.startsWith('tag:')) return reached ? tagName(name) : capital(tagName(name));
+    if (name.startsWith('group:')) return (reached ? 'the group ' : 'The group ') + name.slice(6);
+    const person = people.get(name);
+    return person ? userName(person) : name;
+  }
+  const portsText = ports => sameList(ports, ['*']) ? 'on every port' : (ports.length === 1 ? 'on port ' : 'on ports ') + ports.join(', ');
+
+  function ruleSentence(rule, people) {
+    const node = el('div', 'rule-sentence');
+    const names = (list, reached) => {
+      const group = el('span', 'rule-names');
+      for (const name of list) group.append(el('span', 'rule-name' + (reached ? ' reached' : ''), ruleName(name, reached, people)));
+      return group;
+    };
+    node.append(names(rule.src, false), el('span', 'rule-verb', 'can reach'), names(rule.dst, true), el('span', 'rule-ports', portsText(rule.ip)));
+    return node;
+  }
+
+  // The rules most networks choose between.
+  function commonChoices(access) {
+    const all = ['*'];
+    const choices = [
+      { title: 'Everyone’s devices can reach each other', detail: 'Each person’s devices reach everyone else’s, on every port.', rule: { src: [everyone], dst: [everyone], ip: all } },
+      { title: 'People can reach their own devices', detail: 'A person reaches the devices they signed in themselves, and nobody else’s.', rule: { src: [everyone], dst: ['autogroup:self'], ip: all } },
+    ];
+    for (const tag of access.tags || []) choices.push({ title: 'Everyone can reach ' + tagName(tag), detail: 'Devices that joined with the tag ' + tag + ', on every port.', rule: { src: [everyone], dst: [tag], ip: all } });
+    choices.push({ title: 'Everyone can use exit nodes', detail: 'People may send their internet traffic through an exit node you approved.', rule: { src: [everyone], dst: ['autogroup:internet'], ip: all } });
+    return choices;
+  }
+
+  // Adds or removes one rule and keeps the rules as the server has them now.
+  async function changeRule(rule, add) {
+    const result = await api('/api/access/rules' + (add ? '' : '/remove'), { method: 'POST', body: { rule: { src: rule.src, dst: rule.dst, ip: rule.ip }, revision: state.access.revision } });
+    state.access = result;
+    return result;
+  }
+
+  async function accessView(epoch) {
+    const text = state.accessTab === 'text';
+    const [access, people, policy] = await Promise.all([api('/api/access'), api('/api/users').catch(() => null), text ? api('/api/policy') : null]);
     if (!current(epoch)) return;
+    state.access = access;
+    state.dirty = false;
+    const users = people?.users || [];
+    const known = new Map();
+    for (const user of users) { known.set(user.name, user); known.set(personToken(user), user); if (user.email) known.set(user.email, user); }
+    const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Ways to change access');
+    for (const [id, label, kind] of [['rules', 'Rules', 'policy'], ['text', 'Policy text', 'text']]) {
+      const tab = button(label, async () => {
+        if (state.accessTab === id) return;
+        if (state.dirty && !(await confirmDiscard())) return;
+        state.dirty = false; state.accessTab = id; loadRoute('policy');
+      }, 'tab', kind);
+      tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(id === state.accessTab));
+      tabs.append(tab);
+    }
+    const body = el('div', 'tab-body');
+    const draw = () => { if (state.route === 'policy' && state.authenticated) body.replaceChildren(...rulesTab(state.access, known, draw)); };
+    if (text) body.append(policyText(epoch, policy));
+    else draw();
+    const add = text ? null : writeButton('Add a rule', () => addRule(state.access, known, users, draw), 'primary', 'plus');
+    if (add && !access.readable) add.disabled = true;
+    page.replaceChildren(heading('policy', descriptions.policy, add), tabs, body);
+  }
+
+  function rulesTab(access, known, redraw) {
+    if (!access.readable) return [banner('The policy text has a mistake, so its rules can’t be shown. Open Policy text to correct it.', 'error')];
+    const problem = el('div');
+    const quick = panel('Common choices', 'Turn a rule on or off. It takes effect at once.');
+    const list = el('div', 'choice-list');
+    commonChoices(access).forEach((choice, index) => {
+      const row = el('div', 'choice');
+      const input = el('input', 'switch'); input.type = 'checkbox'; input.id = 'choice-' + index; input.setAttribute('role', 'switch');
+      input.checked = access.rules.some(rule => rule.plain && sameRule(rule, choice.rule));
+      input.disabled = !state.canWrite;
+      if (!state.canWrite) input.title = 'Your role permits viewing only';
+      const label = el('label', 'choice-text'); label.htmlFor = input.id;
+      label.append(el('span', 'choice-title', choice.title), el('span', 'choice-detail', choice.detail));
+      input.addEventListener('change', async () => {
+        if (!state.canWrite) return;
+        const on = input.checked;
+        input.disabled = true;
+        try {
+          await changeRule(choice.rule, on);
+          if (!state.authenticated) return;
+          notify(on ? 'Rule added.' : 'Rule removed.'); synced(); redraw();
+        } catch (error) {
+          input.checked = !on; input.disabled = false;
+          problem.replaceChildren(banner(error.message, 'error'));
+        }
+      });
+      row.append(label, input);
+      list.append(row);
+    });
+    quick.append(list);
+
+    const count = access.rules.length;
+    const all = panel('All rules', count ? plural(count, 'rule', 'rules') + '. A connection is allowed when any one of them allows it.' : '');
+    if (!count) all.append(empty('No rules yet', 'Nothing is allowed between devices until a rule allows it. Turn on a common choice above, or add a rule of your own.', 'policy'));
+    else {
+      const rows = el('div', 'rule-list');
+      for (const rule of access.rules) {
+        const row = el('div', 'rule');
+        const side = el('div', 'rule-side');
+        if (rule.keptBy === 'covee') side.append(badge('Kept by Covee'));
+        else if (rule.keptBy === 'gateway') side.append(button('Kept by the gateway', () => navigate('gateway'), 'quiet small'));
+        else if (!rule.plain) side.append(badge('Changed as policy text'));
+        else side.append(writeButton('Remove', () => removeRule(rule, known, redraw), 'quiet small'));
+        row.append(ruleSentence(rule, known), side);
+        rows.append(row);
+      }
+      all.append(rows);
+    }
+    const other = access.other || {};
+    const more = [];
+    if (other.ssh) more.push(plural(other.ssh, 'rule', 'rules') + ' for signing in to servers over SSH');
+    if (other.acls) more.push(plural(other.acls, 'rule', 'rules') + ' in the older form');
+    all.append(foot(more.length ? 'The policy also has ' + more.join(' and ') + '. Policy text shows them.' : 'Rules are kept in the network’s policy. Policy text shows it whole.', 'policy'));
+    return [problem, quick, all];
+  }
+
+  function removeRule(rule, known, redraw) {
+    if (!state.canWrite) return;
+    const { body, footer } = showDialog('Remove this rule?');
+    body.append(el('p', '', 'Connections that only this rule allows stop at once.'), ruleSentence(rule, known));
+    const error = errorField(body);
+    const submit = button('Remove rule', () => modalMutation(null, error, submit, () => changeRule(rule, false), () => { closeDialog(); notify('Rule removed.'); synced(); redraw(); }), 'danger');
+    footer.append(button('Cancel', () => closeDialog(), 'quiet'), submit);
+  }
+
+  function tagSelect(tags, id, label) {
+    const select = el('select'); select.id = id; select.setAttribute('aria-label', label);
+    for (const tag of tags) { const option = el('option', '', capital(tagName(tag)) + ' (' + tag + ')'); option.value = tag; select.append(option); }
+    if (!tags.length) { const option = el('option', '', 'No tags yet'); option.value = ''; select.append(option); }
+    return select;
+  }
+
+  // A rule of one's own: who, what they reach, and on which ports.
+  function addRule(access, known, users, redraw) {
+    if (!state.canWrite) return;
+    const { body, footer } = showDialog('Add a rule', 'Say who can reach what. It takes effect when you add it.');
+    const form = el('form'); form.id = 'rule-form';
+    const tags = access.tags || [];
+
+    const whoPart = el('div', 'field');
+    const who = selectField(whoPart, 'Who', 'rule-who', [['Everyone', 'everyone'], ['Chosen people', 'people'], ['Devices with a tag', 'tag']]);
+    const peopleBox = el('div', 'route-section');
+    const boxes = users.map((user, index) => { const box = checkbox(peopleBox, userLabel(user), 'rule-person-' + index); box.dataset.name = personToken(user); return box; });
+    if (!users.length) peopleBox.append(el('p', 'field-hint', 'Nobody has signed in to this network yet.'));
+    const fromTag = tagSelect(tags, 'rule-from-tag', 'The tag of the devices the rule is for');
+    whoPart.append(peopleBox, fromTag);
+
+    const whatPart = el('div', 'field');
+    const what = selectField(whatPart, 'Can reach', 'rule-what', [['Everyone’s devices', 'everyone'], ['Their own devices', 'self'], ['Devices with a tag', 'tag'], ['An address or a range of addresses', 'address'], ['The internet, through an exit node', 'internet']]);
+    const toTag = tagSelect(tags, 'rule-to-tag', 'The tag of the devices they reach');
+    const address = el('input'); address.id = 'rule-address'; address.type = 'text'; address.placeholder = '192.168.1.0/24'; address.autocomplete = 'off'; address.spellcheck = false; address.setAttribute('aria-label', 'Address or range of addresses');
+    const addressHint = el('p', 'field-hint', 'A device’s address such as 100.72.16.6, or a range such as 192.168.1.0/24. Separate several with commas.');
+    whatPart.append(toTag, address, addressHint);
+
+    const portPart = el('div', 'field');
+    const scope = selectField(portPart, 'On', 'rule-scope', [['Every port', 'all'], ['Only these ports', 'some']]);
+    const ports = el('input'); ports.id = 'rule-ports'; ports.type = 'text'; ports.placeholder = '443, tcp:22'; ports.autocomplete = 'off'; ports.spellcheck = false; ports.setAttribute('aria-label', 'Ports');
+    const portsHint = el('p', 'field-hint', 'For example 443, tcp:22 or 8000-8100. Separate several with commas.');
+    portPart.append(ports, portsHint);
+
+    const preview = el('div', 'rule-preview'); preview.setAttribute('aria-live', 'polite');
+    form.append(whoPart, whatPart, portPart, preview);
+    const error = errorField(form);
+    const words = text => text.split(/[\s,]+/).filter(Boolean);
+    function read() {
+      const src = who.value === 'everyone' ? [everyone] : who.value === 'tag' ? [fromTag.value].filter(Boolean) : boxes.filter(box => box.checked).map(box => box.dataset.name);
+      const dst = what.value === 'everyone' ? [everyone] : what.value === 'self' ? ['autogroup:self'] : what.value === 'internet' ? ['autogroup:internet'] : what.value === 'tag' ? [toTag.value].filter(Boolean) : words(address.value);
+      return { src, dst, ip: scope.value === 'all' ? ['*'] : words(ports.value) };
+    }
+    function sync() {
+      peopleBox.hidden = who.value !== 'people'; fromTag.hidden = who.value !== 'tag';
+      toTag.hidden = what.value !== 'tag'; address.hidden = what.value !== 'address'; addressHint.hidden = address.hidden;
+      ports.hidden = scope.value !== 'some'; portsHint.hidden = ports.hidden;
+      const rule = read();
+      preview.replaceChildren(el('span', 'rule-preview-label', 'The rule'), rule.src.length && rule.dst.length && rule.ip.length ? ruleSentence(rule, known) : el('span', 'field-hint', 'Choose who, what they reach and on which ports.'));
+    }
+    for (const node of [who, what, scope, fromTag, toTag, ...boxes]) node.addEventListener('change', sync);
+    for (const node of [address, ports]) node.addEventListener('input', sync);
+    sync();
+    body.append(form);
+    const submit = writeButton('Add rule', null, 'primary'); submit.type = 'submit'; submit.setAttribute('form', form.id);
+    footer.append(button('Cancel', () => closeDialog(), 'quiet'), submit);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const rule = read();
+      const refuse = (message, input) => { error.textContent = message; error.hidden = false; input.focus(); };
+      if (!rule.src.length) return refuse(who.value === 'people' ? 'Choose at least one person.' : 'This network has no tags yet. Add a server first, or choose who another way.', who);
+      if (what.value === 'self' && who.value === 'tag') return refuse('Their own devices works for people. Devices with a tag have no owner.', what);
+      if (!rule.dst.length) return refuse(what.value === 'tag' ? 'This network has no tags yet. Add a server first, or choose what they reach another way.' : 'Write the address, or the range of addresses, they reach.', what.value === 'tag' ? what : address);
+      if (!rule.ip.length) return refuse('Write at least one port, or choose every port.', ports);
+      if (state.access.rules.some(have => have.plain && sameRule(have, rule))) return refuse('This rule is already there.', who);
+      modalMutation(form, error, submit, () => changeRule(rule, true), () => { closeDialog(); notify('Rule added.'); synced(); redraw(); });
+    });
+    who.focus();
+  }
+
+  // The policy as text: everything, including what the rules can't say.
+  function policyText(epoch, data) {
     state.policy = data.policy || '';
     state.revision = data.revision;
     state.dirty = false;
@@ -523,21 +871,22 @@
     editor.readOnly = !state.canWrite;
     const save = writeButton('Save policy', submit, 'primary', 'check'); save.disabled = true;
     if (!state.canWrite) status.textContent = 'Read-only access';
-    const section = panel('Network policy', 'Comments and trailing commas are supported.', status);
+    const controls = el('div', 'button-row'); controls.append(status, save);
+    const section = panel('Network policy', 'The whole policy, in Tailscale’s policy syntax. Comments and trailing commas are supported.', controls);
     section.append(editor);
     section.append(foot(data.updatedAt ? 'Last updated ' + friendlyDate(data.updatedAt) : 'Save explicitly to apply your changes.'));
     const errors = el('div');
     const layout = el('div', 'policy-layout');
     const main = el('div'); main.append(errors, section);
     const help = el('aside', 'policy-note'); help.id = 'policy-help';
-    const first = el('div'); first.append(el('h2', '', 'A deliberate change.'), el('p', '', 'Review your rules before saving. Changes to the policy can affect which devices are able to connect.'), el('p', '', 'The policy is checked when you save. Invalid changes are not applied.'));
-    const second = el('div'); second.append(el('h2', '', 'Keep your draft.'), el('p', '', 'This editor does not save automatically. Changes through this console are checked for conflicts before saving.'), el('p', '', 'Copy your draft before refreshing after a conflict.'));
+    const first = el('div'); first.append(el('h2', '', 'Checked before it is saved'), el('p', '', 'The policy is checked when you save. A policy with a mistake is not applied, and your draft stays here.'), el('p', '', 'A change can cut devices off from each other, so read your rules once more before saving.'));
+    const second = el('div'); second.append(el('h2', '', 'Nothing saves by itself'), el('p', '', 'If someone else changed the policy while you were editing, saving says so. Copy your draft before you refresh.'));
     // Tailscale SSH: servers running `tailscale set --ssh` let people in by their network identity.
     const sshRule = el('div', 'secret-box commands', '{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:server"], "users": ["autogroup:nonroot"]}');
     sshRule.tabIndex = 0;
     const sshStatus = el('span', 'copy-status');
     const third = el('div');
-    third.append(el('h2', '', 'Sign in to servers without keys.'),
+    third.append(el('h2', '', 'Sign in to servers without keys'),
       el('p', '', 'A server that runs Tailscale with SSH turned on (tailscale set --ssh) lets people in by their network identity, with no key or password, from Covee on a Mac or iPhone. This rule, in the ssh list, lets everyone sign in to servers tagged tag:server as any user but root:'),
       sshRule, copyButton('Copy rule', sshRule, sshStatus, 'Copied.'), sshStatus);
     help.append(first, el('hr'), second, el('hr'), third);
@@ -571,7 +920,7 @@
         save.disabled = !state.dirty || save.dataset.conflict === 'true';
       }
     }
-    page.replaceChildren(heading('policy', descriptions.policy, save), layout);
+    return layout;
   }
 
   async function auditView(epoch) {
@@ -874,7 +1223,68 @@
       result => 'Host removed. ' + (result.warnings || []).join(' '));
   }
 
-  const loaders = { overview, devices: devicesView, users: usersView, keys: keysView, gateway: gatewayView, hosts: hostsView, policy: policyView, audit: auditView };
+  // --- Settings: what the network is, and where each thing about it changes ----
+
+  // Changes to the server itself run from the computer that set the network up.
+  const serverCommands = [
+    ['How people sign in', 'Turn a way to sign in on: Microsoft, Google, Apple or Covee accounts. covee auth remove turns one off. Devices stay connected.', 'covee auth add <network> google'],
+    ['Who may sign in with Google or Apple', 'Approve an account. Its role is the person’s access to this console: admin, reader or none.', 'covee grant <network> --provider google --subject ID --role admin'],
+    ['Covee accounts', 'Make a one-time invite link, valid for 72 hours, to send to a person privately.', 'covee users invite <network> --email pat@example.com --name "Pat Example"'],
+    ['The gateway', 'Adds a gateway device on the server, to reach private networks. What goes through it is then chosen on the Gateway page.', 'covee gateway <network>'],
+    ['The first host', 'Gives a service on a device its own address. More hosts are then added on the Hosts page.', 'covee host add <network> grafana --to mac-mini:8080'],
+    ['This console, from inside the network', 'Devices in the network open it at an address of its own, with no SSH tunnel.', 'covee console <network> --in-network'],
+    ['Health', 'The server’s services, and the days left on every certificate and secret.', 'covee status <network>'],
+    ['Certificates', 'A new public certificate and new internal ones. Renew when covee status shows 30 days or fewer.', 'covee cert renew <network>'],
+    ['Updates', 'Installs the Covee files of the covee command you run on the server, and restarts its services.', 'covee update <network>'],
+    ['Backups', 'An encrypted backup, downloaded and verified.', 'covee backup <network>'],
+    ['The server’s address', 'Moves the network to another hostname, such as one on your own domain.', 'covee rename <network> --hostname covee.example.com'],
+  ];
+
+  async function settingsView(epoch) {
+    const network = await api('/api/network');
+    if (!current(epoch)) return;
+    const facts = panel('This network');
+    const list = el('dl', 'detail-list');
+    const add = (label, value, note = '') => {
+      const dd = el('dd');
+      if (value instanceof Node) dd.append(value); else dd.append(el('span', '', value));
+      if (note) dd.append(el('span', 'field-hint', note));
+      list.append(el('dt', '', label), dd);
+    };
+    add('Coordinator', el('span', 'mono', network.controlURL || 'Not known to this console'), 'Where devices sign in. A server or computer that joins with a key uses this address.');
+    const consoles = el('div', 'ip-list mono'); for (const url of network.consoleURLs || []) consoles.append(el('span', '', url));
+    add('This console', consoles, 'Where this page is served.');
+    add('Administrators sign in with', network.signIn === 'oidc' ? (network.signInLabel || 'Their organisation account') : 'An administrator token');
+    add('Gateway', badge(network.gateway ? 'On' : 'Off', network.gateway ? 'success' : ''), network.gateway ? 'Its destinations are on the Gateway page.' : 'Turned on with covee gateway, below.');
+    add('Hosts', badge(network.hosts ? 'On' : 'Off', network.hosts ? 'success' : ''), network.hosts ? 'Its addresses are on the Hosts page.' : 'Turned on by adding the first host, below.');
+    facts.append(list);
+
+    const here = panel('Changed in this console', 'Day-to-day changes, each on its own page.');
+    const links = el('div', 'shortcut-list columns');
+    links.append(shortcut('devices', 'Devices', 'Rename, approve what a device shares, sign it out, remove it, or add one.', () => navigate('devices')),
+      shortcut('policy', 'Access', 'Who can reach what.', () => navigate('policy')),
+      shortcut('gateway', 'Gateway', 'What goes through the gateway, who may use it, and private DNS.', () => navigate('gateway')),
+      shortcut('hosts', 'Hosts', 'Addresses for services on your devices.', () => navigate('hosts')),
+      shortcut('users', 'People', 'Add or remove a person.', () => navigate('users')),
+      shortcut('keys', 'Device keys', 'Keys that let machines join, and ending one.', () => navigate('keys')));
+    here.append(links);
+
+    const there = panel('Changed with the covee command', 'These change the server itself, so they run on the computer that set the network up, not here. Put your network’s name in place of <network>; covee list shows it.');
+    const rows = el('div', 'command-list');
+    serverCommands.forEach(([title, detail, command]) => {
+      const row = el('div', 'command-row');
+      const text = el('div', 'command-text'); text.append(el('div', 'command-title', title), el('div', 'command-detail', detail));
+      const box = el('code', 'command', command); box.tabIndex = 0;
+      const status = el('span', 'copy-status'); status.setAttribute('role', 'status');
+      const copy = el('div', 'command-copy'); copy.append(box, copyButton('Copy', box, status, 'Copied'), status);
+      row.append(text, copy);
+      rows.append(row);
+    });
+    there.append(rows);
+    page.replaceChildren(heading('settings', descriptions.settings), facts, here, there);
+  }
+
+  const loaders = { overview, devices: devicesView, users: usersView, keys: keysView, gateway: gatewayView, hosts: hostsView, policy: accessView, audit: auditView, settings: settingsView };
 
   function showDialog(title, subtitle = '', explicit = false) {
     if (dialog.open) closeDialog(true);
@@ -1127,21 +1537,24 @@
   }
 
   function manageDevice(device) {
-    const { body, footer } = showDialog('Manage device', deviceName(device));
+    const { body, footer } = showDialog(deviceName(device), deviceOwner(device) + (device.expired ? ' · Sign-in expired' : device.online ? ' · Online' : ' · Offline'));
     const form = el('form'); form.id = 'device-form';
     const name = field(form, 'Device name', 'deviceName'); name.value = deviceName(device); name.required = true; name.maxLength = 100; name.autocomplete = 'off';
     name.readOnly = !state.canWrite;
-    const error = errorField(form); body.append(form, el('hr', 'detail-divider'));
+    const error = errorField(form);
+    const waiting = waitingRoutes(device).length > 0;
+    if (waiting) body.append(routeSection(device, true), el('hr', 'detail-divider'));
+    body.append(form, el('hr', 'detail-divider'));
     const facts = el('dl', 'detail-list');
-    for (const [label, value] of [['Owner', deviceOwner(device)], ['Hostname', device.hostname], ['Addresses', (device.ips || []).join(', ')], ['Last seen', friendlyDate(device.lastSeen)], ['Access expires', friendlyDate(device.expiresAt)], ['Tags', (device.tags || []).join(', ')]]) { facts.append(el('dt', '', label), el('dd', '', value || '—')); }
+    for (const [label, value] of [['Owner', deviceOwner(device)], ['Hostname', device.hostname], ['Addresses', (device.ips || []).join(', ')], ['Last seen', friendlyDate(device.lastSeen)], ['Sign-in expires', friendlyDate(device.expiresAt)], ['Tags', (device.tags || []).join(', ')]]) { facts.append(el('dt', '', label), el('dd', '', value || '—')); }
     body.append(facts);
-    if ((device.availableRoutes || []).length) body.append(routeSection(device));
+    if (!waiting && (device.availableRoutes || []).length) body.append(routeSection(device));
     const danger = el('div', 'danger-zone');
-    const expireButton = el('button', 'text-button danger', 'Expire device access'); expireButton.type = 'button'; expireButton.disabled = !state.canWrite || !!device.expired;
-    expireButton.addEventListener('click', () => review('Expire this device?', 'The device will need to authenticate again to regain network access.', deviceName(device) + ' · ' + deviceOwner(device) + ' · ID ' + device.id, 'Expire device', () => api('/api/devices/' + encodeURIComponent(device.id) + '/expire', { method: 'POST', body: {} }), 'Device access expired.'));
+    const expireButton = el('button', 'text-button danger', 'Sign this device out'); expireButton.type = 'button'; expireButton.disabled = !state.canWrite || !!device.expired;
+    expireButton.addEventListener('click', () => review('Sign this device out?', 'The device leaves the network until its owner signs in on it again.', deviceName(device) + ' · ' + deviceOwner(device) + ' · ID ' + device.id, 'Sign device out', () => api('/api/devices/' + encodeURIComponent(device.id) + '/expire', { method: 'POST', body: {} }), 'Device signed out.'));
     const remove = el('button', 'text-button danger', 'Remove device'); remove.type = 'button';
     remove.disabled = !state.canWrite;
-    remove.addEventListener('click', () => review('Remove this device?', 'Remove this device from your network. It will need to enroll again to reconnect.', deviceName(device) + ' · ' + deviceOwner(device) + ' · ID ' + device.id, 'Remove device', () => api('/api/devices/' + encodeURIComponent(device.id), { method: 'DELETE' }), 'Device removed.'));
+    remove.addEventListener('click', () => review('Remove this device?', 'The device is removed from your network. To come back it joins again, as a new device.', deviceName(device) + ' · ' + deviceOwner(device) + ' · ID ' + device.id, 'Remove device', () => api('/api/devices/' + encodeURIComponent(device.id), { method: 'DELETE' }), 'Device removed.'));
     danger.append(expireButton, remove); body.append(danger);
     const submit = writeButton('Save name', null, 'primary'); submit.type = 'submit'; submit.setAttribute('form', form.id);
     footer.append(button('Close', () => closeDialog(), 'quiet'), submit);
@@ -1155,11 +1568,11 @@
 
   // What a device offers: an exit node (both default routes) and local networks.
   // Approving lets it serve them; the policy decides who may use them.
-  function routeSection(device) {
+  function routeSection(device, waiting = false) {
     const offered = device.availableRoutes || [];
     const approved = new Set(device.approvedRoutes || []);
-    const section = el('div', 'route-section');
-    section.append(el('h3', '', 'Exit node and local networks'));
+    const section = el('div', 'route-section' + (waiting ? ' first' : ''));
+    section.append(el('h3', '', 'What this device shares'), el('p', 'field-hint', 'Approve what the network may use through ' + deviceName(device) + '. Nothing uses it until you do.'));
     const choices = [];
     const exitRoutes = offered.filter(isDefaultRoute);
     if (exitRoutes.length) choices.push({ label: 'Exit node', hint: 'Devices can send their internet traffic through ' + deviceName(device) + '.', routes: exitRoutes });
@@ -1173,7 +1586,7 @@
     const allow = checkbox(section, "Let everyone's devices use what is approved", 'routeAccess', 'Adds the matching rule to the access policy.');
     allow.checked = true; allow.disabled = !state.canWrite;
     const error = errorField(section);
-    const save = writeButton('Save approvals', null, 'small');
+    const save = writeButton('Save approvals', null, waiting ? 'primary small' : 'small');
     save.addEventListener('click', () => {
       if (!state.canWrite) return;
       const routes = choices.flatMap((choice, index) => boxes[index].checked ? choice.routes : []);
@@ -1215,13 +1628,15 @@
     finally { buttons.forEach(node => { node.disabled = false; }); }
   }
 
-  for (const route of routes) {
-    const link = el('a', 'nav-link'); link.href = '#' + route; link.dataset.route = route;
-    link.append(icon(route), el('span', '', titles[route]));
-    link.addEventListener('click', event => { event.preventDefault(); navigate(route); });
-    $('#navigation').append(link);
+  for (const [caption, group] of navigation) {
+    if (caption) $('#navigation').append(el('div', 'nav-caption', caption));
+    for (const route of group) {
+      const link = el('a', 'nav-link'); link.href = '#' + route; link.dataset.route = route;
+      link.append(icon(route), el('span', '', titles[route]));
+      link.addEventListener('click', event => { event.preventDefault(); navigate(route); });
+      $('#navigation').append(link);
+    }
   }
-  $('#sidebar-icon').append(icon('policy'));
   $('.sidebar > .brand').addEventListener('click', event => { event.preventDefault(); navigate('overview'); });
   const mobileLogout = button('Sign out', logout, 'quiet small'); mobileLogout.id = 'mobile-logout';
   $('.topbar-right').prepend(mobileLogout);
