@@ -13,6 +13,7 @@ The binary lands in `dist/cli/<os>-<arch>/covee`. It embeds the server source th
 
 ## What setup needs
 
+- **A writable, account-owned config directory.** The CLI keeps private keys in `~/.config/covee` (or `$COVEE_HOME`, or `$XDG_CONFIG_HOME/covee`), private to your account. The account running `covee` must be able to create and read that directory; if it cannot, every command fails with "not writable". Fix it with `sudo chown -R $USER <path>` (or point `$COVEE_HOME` at a directory you own). This is the only requirement on the local machine itself.
 - **A server**, one of two kinds.
   - **A new VM on Proxmox.** Setup creates it through `ssh root@<proxmox host>`. That host needs a storage with the "Snippets" content type enabled for cloud-init files. Setup runs `scripts/proxmox_host.py` there, which applies the reviewed plan of `scripts/proxmox.py`: the pinned Ubuntu 24.04 cloud image, checked against its SHA-256, and a hardened cloud-init. Setup asks for the VM ID, disk storage, snippet storage, bridge, a free fixed address, gateway, DNS server and the size.
   - **An existing server:** a fresh Ubuntu 24.04 amd64 server, reachable with `ssh user@address` without a password prompt, whose account can use `sudo` without a password. It can be a cloud VM, a Proxmox VM or a machine at home. Setup dedicates it to Covee: afterwards SSH accepts only a new `covee` account with a key setup creates, from the networks you allow, and the firewall admits only TCP 443 and UDP 3478 besides that.
@@ -81,7 +82,7 @@ A backup does not record when the Microsoft client secret expires, so `covee sta
 
 ## Where things are kept
 
-On this computer, in `~/.config/covee` (or `$COVEE_HOME`), private to your account:
+On this computer, in `~/.config/covee` (or `$COVEE_HOME`, or `$XDG_CONFIG_HOME/covee`), private to your account. The directory must be owned by the account running `covee` — the CLI refuses to use a directory it cannot write to:
 
 | Path | Contents |
 | --- | --- |
