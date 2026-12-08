@@ -136,7 +136,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		EntraToken: entra.AzureCLI,
 		Open:       guided.Open,
 	}
-	if err := os.MkdirAll(filepath.Join(home, "secrets"), 0o700); err != nil {
+	if err := record.EnsurePrivateDir(filepath.Join(home, "secrets")); err != nil {
 		return err
 	}
 	if path := os.Getenv("COVEE_ANSWERS"); path != "" {

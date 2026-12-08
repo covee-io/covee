@@ -278,13 +278,30 @@ func Home() (string, error) {
 	return filepath.Join(home, ".config", "covee"), nil
 }
 
+// EnsurePrivateDir creates dir and its parents with private permissions.
+// The CLI keeps private keys in these directories, so the account running it
+// must own them; the error says how to fix a directory that is not writable.
+func EnsurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return notWritableError(dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return notWritableError(dir, err)
+	}
+	return nil
+}
+
+func notWritableError(dir string, err error) error {
+	return fmt.Errorf("the Covee config directory %s is not writable: %w\n\nThe CLI keeps private keys in this directory, so it must be owned by your account. Fix it, e.g.:\n  sudo chown -R $USER %s\n(or point $COVEE_HOME at a directory you own)", dir, err, dir)
+}
+
 // Open returns the record store under home.
 func Open(home string) (*Store, error) {
 	dir := filepath.Join(home, "networks")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := EnsurePrivateDir(home); err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(home, 0o700); err != nil {
+	if err := EnsurePrivateDir(dir); err != nil {
 		return nil, err
 	}
 	return &Store{Dir: dir}, nil
