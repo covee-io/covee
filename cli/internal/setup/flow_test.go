@@ -323,6 +323,7 @@ func newHarness(t *testing.T) *harness {
 		HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"issuer":"https://control.coveetest.io/identity"}`))}, nil
 		})},
+		STUN:    func(context.Context, string) error { return nil },
 		Archive: func() ([]byte, string, error) { return []byte("payload"), "0123456789abcdef0123456789abcdef", nil },
 		CA:      func(bool) CertAuthority { return h.ca },
 	}
