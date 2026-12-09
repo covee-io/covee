@@ -57,6 +57,7 @@ Covee for Mac and iPhone can open a terminal on another device in the network, o
   - the keyboard button types, with Esc, Tab, arrows and modifier keys above the keyboard.
 - The other device must allow it. On a Mac, turn on **Remote Login** for the terminal and **Screen Sharing** for its screen, in System Settings → General → Sharing. On Linux, an SSH server, or Tailscale SSH.
 - An iPhone or iPad can't be reached this way, since iOS has no SSH or screen sharing server.
+- A device's page shows **Connection** once there is traffic to it: **Direct** when your device and that one found a route to each other, or **Through the network's relay** when they didn't and everything between them goes through the network's server. A relayed device is also marked **Relayed** in the list. The relay works, but it is slower, and a terminal or a shared screen can stall and drop. A few seconds of it when a connection starts are normal. If every device away from yours stays relayed, the network's server probably doesn't answer on UDP 3478: its administrator can check with `covee status`.
 
 **Signing in to servers without keys.** On a Linux server that runs Tailscale, turn on Tailscale SSH:
 

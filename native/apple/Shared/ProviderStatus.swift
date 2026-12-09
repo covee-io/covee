@@ -20,12 +20,41 @@ struct PeerStatus: Codable, Equatable, Identifiable {
     /// under others (ips): another network this device is connected to uses
     /// the same addresses for one of its devices.
     var networkIPs: [String]? = nil
+    /// How this device's traffic reaches the peer right now, a PeerPath by
+    /// its name. Nil while nothing was sent to the peer lately, since a route
+    /// is looked for only around traffic, and from an extension that does
+    /// not report it.
+    var path: String? = nil
 
     /// "iphone.mesh.example.com." -> "iphone"
     var displayName: String { name.split(separator: ".").first.map(String.init) ?? name }
     var offersExitNode: Bool { exitNodeOption == true }
     /// Local networks reachable through the peer, without its exit routes.
     var subnetRoutes: [String] { (routes ?? []).filter { $0 != "0.0.0.0/0" && $0 != "::/0" } }
+    /// The path in use, when the extension names one this app knows.
+    var currentPath: PeerPath? { path.flatMap(PeerPath.init(rawValue:)) }
+    /// Traffic to the peer goes through the network's relay.
+    var isRelayed: Bool { currentPath == .relay }
+}
+
+/// How this device's traffic reaches another.
+enum PeerPath: String {
+    /// Straight between the two devices.
+    case direct
+    /// Through the network's server, because the two devices found no route
+    /// to each other.
+    case relay
+
+    /// For the device's page.
+    var label: String {
+        switch self {
+        case .direct: "Direct"
+        case .relay: "Through the network's relay"
+        }
+    }
+
+    /// What a relayed connection means to the person using it.
+    static let relayedExplanation = "This device and that one found no direct route to each other, so everything between them goes through your network's server. That works, but it is slower and can stall. If it stays this way, ask your network's administrator to check the network with covee status."
 }
 
 /// One start or end of a connection, or a problem it kept running through, as

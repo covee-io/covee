@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `covee setup` and `covee status` check from your computer that the server answers on UDP 3478, which devices need to connect to each other directly. Before, a network whose router or cloud firewall let only TCP 443 through looked healthy, while everything between two devices in different places went through the server's relay, slow enough at times to drop a terminal or a shared screen. Both now say when the port doesn't answer and what to open.
+- Covee for Mac and iPhone show how they reach each device: its page says **Direct** or **Through the network's relay** once there is traffic to it, and a relayed device is marked **Relayed** in the list. Before, a device reached only through the relay looked like any other, so a slow or dropping terminal or shared screen gave no hint that the two devices had found no direct route to each other.
 
 ## 0.1.5 (2026-12-05)
 

@@ -64,7 +64,8 @@ int covee_read_packet(int64_t handle, uint8_t *packet, int capacity);
  *   matchDomains,searchDomains,mtu,generation}}
  * {"type":"status","status":{backendState,ips,peers,authURL?,error?,
  *   magicDNSSuffix?,exitNodeID,exitNodeAllowLANAccess}}, each peer
- *   {id,name,ips,online,exitNodeOption,exitNode,routes}
+ *   {id,name,ips,online,exitNodeOption,exitNode,routes,path?}; path is
+ *   "direct" or "relay" for a peer this device sent to lately, else absent
  * {"type":"error","error":"...","code"?:"persistence"}.
  * A handle whose config lists networks reports each of them in
  *   status.connections: [{controlURL, standIns?, ...the status fields}]

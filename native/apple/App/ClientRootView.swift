@@ -624,8 +624,13 @@ private struct DeviceRow: View {
                 }
             }
             Spacer()
-            Label(peer.online ? "Online" : "Offline", systemImage: peer.online ? "circle.fill" : "circle")
-                .font(.caption).foregroundStyle(peer.online ? Color.green : Color.secondary)
+            VStack(alignment: .trailing, spacing: 3) {
+                Label(peer.online ? "Online" : "Offline", systemImage: peer.online ? "circle.fill" : "circle")
+                    .font(.caption).foregroundStyle(peer.online ? Color.green : Color.secondary)
+                if peer.online, peer.isRelayed {
+                    Text("Relayed").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }.padding(.vertical, 8)
     }
 }

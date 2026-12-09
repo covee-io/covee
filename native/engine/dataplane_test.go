@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"tailscale.com/envknob"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netns"
 	"tailscale.com/net/packet"
 	"tailscale.com/net/tsaddr"
@@ -101,6 +103,10 @@ func TestEncryptedPacketFlowBetweenRealEngines(t *testing.T) {
 	if !aip.Is4() || !bip.Is4() {
 		t.Fatal("local coordinated peers have no IPv4 addresses")
 	}
+	// Nothing was sent yet, so no path to the other device was looked for.
+	if got := pathTo(t, a); got != "" {
+		t.Fatalf("before any traffic the path to the other device reads %q", got)
+	}
 	payload := []byte("covee-native-encrypted-packet-proof-v1")
 	header := packet.UDP4Header{IP4Header: packet.IP4Header{Src: aip, Dst: bip}, SrcPort: 41234, DstPort: 41235}
 	outgoing := packet.Generate(header, payload)
@@ -137,6 +143,9 @@ func TestEncryptedPacketFlowBetweenRealEngines(t *testing.T) {
 	deliver(a, b, outgoing, aip, bip, 41235)
 	header.ToResponse()
 	deliver(b, a, packet.Generate(header, payload), bip, aip, 41234)
+	// Both devices are on this computer, so they find each other directly.
+	awaitPath(t, a, b, aip, bip, pathDirect)
+	awaitPath(t, b, a, bip, aip, pathDirect)
 
 	// The network's name service: A asks 100.100.100.100 for B's device name.
 	query := dnsmessage.Message{Header: dnsmessage.Header{ID: 0x2c4b, RecursionDesired: true}, Questions: []dnsmessage.Question{{
@@ -193,6 +202,114 @@ func TestEncryptedPacketFlowBetweenRealEngines(t *testing.T) {
 		t.Fatal("engine did not deliver addressed network and DNS settings to native ACK boundary")
 	}
 	t.Log("bidirectional raw IPv4 UDP payload decrypted by real engines; native address/DNS settings acknowledged; no host TUN opened")
+}
+
+// pathTo is the path e's status names for its one peer.
+func pathTo(t *testing.T, e *engine) string {
+	t.Helper()
+	peers := e.buildStatus(e.backend).Peers
+	if len(peers) != 1 {
+		t.Fatalf("the status lists %d peers, not one", len(peers))
+	}
+	return peers[0].Path
+}
+
+// awaitPath keeps from sending to the other device until from's status
+// names want as the path to it.
+func awaitPath(t *testing.T, from, to *engine, src, dst netip.Addr, want string) {
+	t.Helper()
+	p := packet.Generate(packet.UDP4Header{IP4Header: packet.IP4Header{Src: src, Dst: dst}, SrcPort: 41236, DstPort: 41237}, []byte("covee-path"))
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := from.tun.inject(p); err != nil {
+			t.Fatal(err)
+		}
+		if pathTo(t, from) == want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+		emptyIncoming(to)
+	}
+	t.Fatalf("the path to the other device reads %q, not %q", pathTo(t, from), want)
+}
+
+// emptyIncoming takes what an engine delivered for its app, so its queue has room.
+func emptyIncoming(e *engine) (packets int) {
+	for {
+		select {
+		case <-e.tun.incoming:
+			packets++
+		default:
+			return packets
+		}
+	}
+}
+
+func TestPeerPathNamesOnlyAPathInUse(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		peer ipnstate.PeerStatus
+		want string
+	}{
+		{"never sent to", ipnstate.PeerStatus{Relay: "covee"}, ""},
+		{"sent to a while ago", ipnstate.PeerStatus{Relay: "covee", LastWrite: time.Now().Add(-time.Hour)}, ""},
+		{"a route between the two devices", ipnstate.PeerStatus{Relay: "covee", CurAddr: "203.0.113.7:41641", Active: true}, pathDirect},
+		{"the network's relay", ipnstate.PeerStatus{Relay: "covee", Active: true}, pathRelay},
+		{"another device relaying", ipnstate.PeerStatus{Relay: "covee", PeerRelay: "203.0.113.7:41641:vni:7", Active: true}, pathRelay},
+	} {
+		if got := peerPath(&tc.peer); got != tc.want {
+			t.Errorf("%s: path %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// A status without a path has no such field, as before.
+	raw, err := json.Marshal(peerStatus{ID: "1", Name: "build", IPs: []string{}, Routes: []string{}})
+	if err != nil || strings.Contains(string(raw), "path") {
+		t.Fatalf("a peer without a path is sent as %s (%v)", raw, err)
+	}
+	raw, _ = json.Marshal(peerStatus{ID: "1", Name: "build", IPs: []string{}, Routes: []string{}, Path: pathRelay})
+	if !strings.Contains(string(raw), `"path":"relay"`) {
+		t.Fatalf("a relayed peer is sent as %s", raw)
+	}
+}
+
+// Two devices that find no route to each other still talk, through the
+// relay, and each says so about the other.
+func TestADeviceReachedThroughTheRelayIsReportedAsRelayed(t *testing.T) {
+	netns.SetEnabled(false) // process-local socket binding; no host routes changed
+	t.Cleanup(func() { netns.SetEnabled(true) })
+	// What a closed UDP 3478 or a strict firewall does on a real network.
+	envknob.Setenv("TS_DEBUG_NEVER_DIRECT_UDP", "true")
+	t.Cleanup(func() { envknob.Setenv("TS_DEBUG_NEVER_DIRECT_UDP", "") })
+	derpMap := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
+	control := &testcontrol.Server{
+		DERPMap:        derpMap,
+		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
+		MagicDNSDomain: "covee.test", Logf: logger.Discard,
+	}
+	control.HTTPTestServer = httptest.NewServer(control)
+	t.Cleanup(control.HTTPTestServer.Close)
+	a := startTestEngine(t, control, "apple-relayed-a", make(chan networkSettings, 64))
+	b := startTestEngine(t, control, "apple-relayed-b", make(chan networkSettings, 64))
+	aip, bip := awaitPeers(t, a, b)
+	if got := pathTo(t, a); got != "" {
+		t.Fatalf("before any traffic the path to the other device reads %q", got)
+	}
+	awaitPath(t, a, b, aip, bip, pathRelay)
+	// Packets arrive, and the path stays the relay: there is no other to find.
+	p := packet.Generate(packet.UDP4Header{IP4Header: packet.IP4Header{Src: aip, Dst: bip}, SrcPort: 41236, DstPort: 41237}, []byte("covee-path"))
+	arrived := 0
+	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		if err := a.tun.inject(p); err != nil {
+			t.Fatal(err)
+		}
+		arrived += emptyIncoming(b)
+		if got := pathTo(t, a); got != pathRelay {
+			t.Fatalf("with no direct route allowed the path reads %q", got)
+		}
+	}
+	if arrived == 0 {
+		t.Fatal("nothing arrived through the relay")
+	}
 }
 
 func TestEnrollmentProfilePersistenceFailureStopsRealEngine(t *testing.T) {

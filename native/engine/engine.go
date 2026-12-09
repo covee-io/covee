@@ -24,6 +24,7 @@ import (
 	_ "tailscale.com/feature/condregister"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/dns"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsaddr"
@@ -145,6 +146,31 @@ type peerStatus struct {
 	// SSHHostKeys are the SSH host keys a peer running Tailscale SSH publishes
 	// through the coordinator, which lets people in by their network identity.
 	SSHHostKeys []string `json:"sshHostKeys,omitempty"`
+	// Path is how this device's traffic reaches the peer right now: pathDirect
+	// or pathRelay, and empty while nothing was sent to it lately.
+	Path string `json:"path,omitempty"`
+}
+
+const (
+	// pathDirect: packets go straight between the two devices.
+	pathDirect = "direct"
+	// pathRelay: the two devices found no route to each other, so packets go
+	// through a relay: the network's server, over its TCP 443.
+	pathRelay = "relay"
+)
+
+// peerPath names the path of a peer this device sent to lately. A peer it
+// did not send to has none: a route is looked for only when there is traffic.
+func peerPath(p *ipnstate.PeerStatus) string {
+	switch {
+	case !p.Active:
+		return ""
+	case p.CurAddr != "":
+		return pathDirect
+	default:
+		// The relay, or another device relaying (PeerRelay).
+		return pathRelay
+	}
 }
 
 type engineStatus struct {
@@ -616,7 +642,7 @@ func (e *engine) buildStatus(lb *ipnlocal.LocalBackend) engineStatus {
 	for _, p := range st.Peer {
 		peer := peerStatus{ID: string(p.ID), Name: p.DNSName, IPs: []string{}, Online: p.Online,
 			ExitNodeOption: p.ExitNodeOption, ExitNode: p.ExitNode, Routes: []string{},
-			OS: p.OS, SSHHostKeys: p.SSH_HostKeys}
+			OS: p.OS, SSHHostKeys: p.SSH_HostKeys, Path: peerPath(p)}
 		if peer.Name == "" {
 			peer.Name = p.HostName
 		}

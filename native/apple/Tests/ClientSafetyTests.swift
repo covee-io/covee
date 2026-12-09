@@ -102,6 +102,25 @@ final class ClientSafetyTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(ProviderStatus.self, from: none).currentExitNodeID, "empty ID means none")
     }
 
+    func testADevicesPathDecodesAndOlderExtensionsStillDecode() throws {
+        let status = try JSONDecoder().decode(ProviderStatus.self, from: Data(#"""
+        {"backendState":"Running","ips":["100.64.0.2"],"peers":[
+          {"id":"n1","name":"build.mesh.covee.io.","ips":["100.64.0.5"],"online":true,"path":"relay"},
+          {"id":"n2","name":"laptop.mesh.covee.io.","ips":["100.64.0.6"],"online":true,"path":"direct"},
+          {"id":"n3","name":"attic.mesh.covee.io.","ips":["100.64.0.7"],"online":true},
+          {"id":"n4","name":"later.mesh.covee.io.","ips":["100.64.0.8"],"online":true,"path":"a path from a newer extension"}]}
+        """#.utf8))
+        XCTAssertEqual(status.peers.map(\.currentPath), [.relay, .direct, nil, nil], "no path while idle, from an older extension, or one this app does not know")
+        XCTAssertEqual(status.peers.map(\.isRelayed), [true, false, false, false])
+        XCTAssertEqual(PeerPath.direct.label, "Direct")
+        XCTAssertEqual(PeerPath.relay.label, "Through the network's relay")
+        XCTAssertTrue(PeerPath.relayedExplanation.contains("covee status"), "says who can do something about it, and with what")
+
+        // The extension's status reaches the app encoded again: the path survives it.
+        let again = try JSONDecoder().decode(ProviderStatus.self, from: JSONEncoder().encode(status))
+        XCTAssertEqual(again.peers.map(\.path), ["relay", "direct", nil, "a path from a newer extension"])
+    }
+
     func testOfferingThisMacAsAnExitNodeExplainsEachStep() throws {
         func status(_ fields: String) throws -> ProviderStatus {
             try JSONDecoder().decode(ProviderStatus.self, from: Data(("{\"backendState\":\"Running\",\"ips\":[],\"peers\":[]" + fields + "}").utf8))
