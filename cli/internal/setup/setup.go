@@ -30,6 +30,7 @@ import (
 	"covee.io/cli/internal/record"
 	"covee.io/cli/internal/remote"
 	"covee.io/cli/internal/secrets"
+	"covee.io/cli/internal/stun"
 )
 
 // Env holds everything setup talks to, so tests can replace it.
@@ -52,7 +53,10 @@ type Env struct {
 	Open             func(string)
 	SSH              string // ssh program; empty means "ssh"
 	HTTP             *http.Client
-	Archive          func() ([]byte, string, error)
+	// STUN replaces the request that checks the server's UDP 3478 from this
+	// computer (tests).
+	STUN    func(ctx context.Context, addr string) error
+	Archive func() ([]byte, string, error)
 	// CA replaces Let's Encrypt (tests).
 	CA func(staging bool) CertAuthority
 }
@@ -1073,10 +1077,64 @@ func (s *session) stepVerify(ctx context.Context) error {
 		s.say("  From this computer: not reachable yet (%v).", err)
 		s.say("  This can be normal inside the same network as the server. Check from a phone on")
 		s.say("  mobile data: https://%s/identity/.well-known/openid-configuration should open.", s.n.Hostname)
+		s.say("  UDP 3478 could not be checked from here either; `covee status %s` checks it from a", s.n.Name)
+		s.say("  computer outside the server's network.")
 	} else {
 		s.say("  From this computer: reachable at https://%s.", s.n.Hostname)
+		if err := s.directCheck(ctx); err != nil {
+			s.say("  From this computer: UDP 3478 on %s does not answer (%v).", s.n.Hostname, err)
+			for _, line := range relayOnly {
+				s.say("  %s", line)
+			}
+			s.say("  Then check with `covee status %s`.", s.n.Name)
+		} else {
+			s.say("  From this computer: UDP 3478 answers, so devices can connect to each other directly.")
+		}
 	}
 	return nil
+}
+
+// stunPort is the UDP port on which the server tells a device the address the
+// internet sees it at (deploy/compose.yaml).
+const stunPort = "3478"
+
+// relayOnly says what a network loses while its server's UDP 3478 is closed,
+// and who can open it.
+var relayOnly = []string{
+	"Devices still connect, but two devices in different places can't find a direct route to",
+	"each other, so everything between them goes through this server's relay: slower, and",
+	"connections can stall. Open UDP 3478 to the server in your router or firewall. A cloud",
+	"provider's own firewall (a security group) is not set by Covee.",
+}
+
+// directCheck asks the server what every device asks it before it looks for
+// a direct route to another device.
+func (s *session) directCheck(ctx context.Context) error {
+	probe := s.env.STUN
+	if probe == nil {
+		probe = stun.Probe
+	}
+	return probe(ctx, net.JoinHostPort(s.n.Hostname, stunPort))
+}
+
+// sayDirect is `covee status`'s line on direct connections.
+func (s *session) sayDirect(ctx context.Context) {
+	err := s.directCheck(ctx)
+	if err == nil {
+		s.say("  Direct connections: UDP 3478 answers from this computer, so devices can connect to each other directly")
+		return
+	}
+	// A computer that can't reach the server's HTTPS either, inside the
+	// server's own network for one, is no judge of its UDP port.
+	if s.outsideCheck(ctx, "https://"+s.n.Hostname+"/identity") != nil {
+		s.say("  Direct connections: not checked, because %s does not answer this computer on TCP 443 either.", s.n.Hostname)
+		s.say("    Run `covee status %s` on a computer outside the server's network.", s.n.Name)
+		return
+	}
+	s.say("  Direct connections: UDP 3478 does not answer from this computer (%v)", err)
+	for _, line := range relayOnly {
+		s.say("    %s", line)
+	}
 }
 
 func (s *session) outsideCheck(ctx context.Context, want string) error {

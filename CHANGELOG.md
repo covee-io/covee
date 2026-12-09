@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `covee setup` and `covee status` check from your computer that the server answers on UDP 3478, which devices need to connect to each other directly. Before, a network whose router or cloud firewall let only TCP 443 through looked healthy, while everything between two devices in different places went through the server's relay, slow enough at times to drop a terminal or a shared screen. Both now say when the port doesn't answer and what to open.
+
 ## 0.1.5 (2026-12-05)
 
 - Covee for Mac and iPhone can be connected to several networks at the same time: up to eight on a Mac, two on an iPhone. Each network under **Your networks** has its own **Connect** and **Leave**, the devices are listed by network, and the device uses one exit node, chosen among those of all its networks. Networks you already use need no new sign-in. Before, connecting to a network left the one in use.

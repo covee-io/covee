@@ -58,9 +58,11 @@ Network home is running at https://covee.example.com.
 ## 5. Check it
 
 ```sh
-covee status <network>     # services, certificates and secrets, with days left
+covee status <network>     # services, direct connections, certificates and secrets with days left
 covee console <network>    # the admin console, through an SSH tunnel
 ```
+
+`covee status` and the end of setup both ask the server on UDP 3478 from your computer, as every device does to learn the address the internet sees it at. If it doesn't answer, devices still connect, but two devices in different places reach each other only through the server's relay: slower, and a terminal or a shared screen can stall and drop. Open UDP 3478 to the server in your router or in your cloud provider's firewall, then run `covee status` again.
 
 The admin console opens at `https://localhost:8444`; your browser warns about its private certificate the first time, which is expected. Sign in with an administrator account. Devices in the network can also open it at `https://console.<suffix>`, with a normal certificate.
 

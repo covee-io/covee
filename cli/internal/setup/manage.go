@@ -96,6 +96,7 @@ func Status(ctx context.Context, env *Env, name string) error {
 	if err := s.requireRunning(); err != nil {
 		return err
 	}
+	s.sayDirect(ctx)
 	srv := s.server(true)
 	// Everything below asks the server. One that does not answer would make
 	// each check wait out its own SSH timeout and read as stopped services.

@@ -51,9 +51,11 @@ It then runs these steps, saving progress after each one:
 9. Build the services.
 10. Prepare a new `/srv/covee/runtime-N` and start it.
 11. Schedule the console's key renewal, and, if the public address can change, install the address updater (see below).
-12. Check the network.
+12. Check the network: on the server, then from this computer over HTTPS and on UDP 3478.
 
 If a step fails, fix the cause and run `covee setup <network>` again: finished steps are skipped. A runtime directory is never overwritten. If the build fails, setup shows the end of the newest build log.
+
+The last step, and `covee status` afterwards, send the server a STUN request on UDP 3478 from the computer they run on. A device asks the same to learn the address the internet sees it at, which two devices need before they can connect to each other directly. A server that doesn't answer is not an error, because the network works through its relay, but setup and status say so and say what to open: without direct connections everything between two devices in different places goes through the server, slower, and a connection can stall long enough to drop a terminal or a shared screen. A cloud provider's own firewall is not set by Covee. Inside the server's own network the public address often answers on neither port; there the check reports that it could not be made.
 
 A new network gets its own range of device addresses: a random /20 of `100.64.0.0/10`, enough for 4,094 devices, and a random /64 of `fd7a:115c:a1e0::/48`. A device connected to several networks at once then meets no address twice. The summary shows the range, the network record keeps it, and step 10 prepares the coordinator with it, so a setup that continues later uses the same one. The choice stays out of the addresses devices keep for other uses, out of `100.64.0.0/20`, where networks without their own range put their devices, and out of `100.112.0.0/12`, where the Mac and iPhone apps take stand-in addresses when two networks hand out the same ones. Nothing changes the range afterwards. A network set up before networks had their own ranges has none: `covee update` and every other command leave it handing out addresses as before. `covee status` shows a network's own range. See [Device addresses](../deploy/README.md#device-addresses).
 
@@ -96,7 +98,7 @@ With Parameter Store chosen, each secret is also stored as `/covee/<network>/<na
 
 ```sh
 covee list                     # networks this computer manages
-covee status <network>         # services, and days left on every certificate and secret
+covee status <network>         # services, direct connections, and days left on every certificate and secret
 covee console <network>        # private admin console through an SSH tunnel; needs local port 8444 free
 covee console <network> --in-network  # also serve the console to devices in the network
 covee grant <network> --provider google|apple --subject ID [--role admin|reader|none] [--no-devices]
