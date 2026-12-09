@@ -11,6 +11,9 @@ struct DeviceDetailView: View {
     @ObservedObject var controller: TunnelController
     @State private var sshAnswers: Bool?
     @State private var screenAnswers: Bool?
+    /// The path last seen while this page is open. The extension names one
+    /// only around traffic, and the row should stay once it is known.
+    @State private var lastPath: PeerPath?
     #if os(iOS)
     @State private var terminal: TerminalSession?
     @State private var screen: ScreenShareSession?
@@ -29,7 +32,13 @@ struct DeviceDetailView: View {
                                        description: Text("This device is not visible from here right now."))
             }
         }
-        .task(id: network + " " + peerID) { await probe() }
+        .task(id: network + " " + peerID) {
+            lastPath = peer?.currentPath
+            await probe()
+        }
+        .onChange(of: peer?.currentPath) { _, path in
+            if let path { lastPath = path }
+        }
         #if os(iOS)
         .fullScreenCover(item: $terminal) { session in
             NavigationStack { TerminalScreen(session: session) { terminal = nil } }
@@ -42,9 +51,11 @@ struct DeviceDetailView: View {
 
     private func details(_ peer: PeerStatus) -> some View {
         let target = RemoteTarget(peer: peer, network: network)
+        let path = peer.online ? peer.currentPath ?? lastPath : nil
         return Form {
             Section {
                 LabeledContent("Status", value: peer.online ? "Online" : "Offline")
+                if let path { LabeledContent("Connection", value: path.label) }
                 if let os = peer.os, !os.isEmpty { LabeledContent("System", value: os) }
                 LabeledContent("Name") { Text(peer.name).textSelection(.enabled) }
                 if controller.connections.count > 1, let host = controller.connection(network)?.host {
@@ -54,8 +65,11 @@ struct DeviceDetailView: View {
                     LabeledContent("Address") { Text(ip).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
                 }
             } footer: {
-                if let own = peer.networkIPs, !own.isEmpty {
-                    Text("Another network you are connected to uses this device's address there (\(own.joined(separator: ", "))), so this device reaches it at the address above.")
+                VStack(alignment: .leading, spacing: 6) {
+                    if path == .relay { Text(PeerPath.relayedExplanation) }
+                    if let own = peer.networkIPs, !own.isEmpty {
+                        Text("Another network you are connected to uses this device's address there (\(own.joined(separator: ", "))), so this device reaches it at the address above.")
+                    }
                 }
             }
             if target.canBeReached {
