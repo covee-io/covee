@@ -51,13 +51,34 @@ Covee for Mac and iPhone can open a terminal on another device in the network, o
 - **Open terminal** signs in over SSH. A server that runs Tailscale with SSH turned on lets you in with your network identity, with no key or password (see below). Otherwise Covee signs in with its own SSH key, which it makes on your device and keeps in the Secure Enclave where there is one. The first time, a device may not know that key yet: sign in with the password once, and Covee offers to install its key. **Settings → Copy Covee's SSH key** gives the key, to add to `~/.ssh/authorized_keys` yourself.
 - The first connection to a device shows its SSH identity to confirm. Covee remembers it and refuses to connect if it ever changes, in case another computer is posing as the device. A device that was reinstalled has a new identity; choose **Forget the old identity** to accept it.
 - **Share screen** opens macOS Screen Sharing on a Mac. On iPhone and iPad the screen opens in Covee:
-  - tap to click, tap with two fingers for a right click;
-  - touch and hold, then move, to drag;
-  - pinch to zoom; two fingers move around a zoomed screen, or scroll it when it isn't zoomed;
-  - the keyboard button types, with Esc, Tab, arrows and modifier keys above the keyboard.
+  - On a phone in portrait, the desktop opens magnified. Tap **Fit** to see the entire desktop or **Fill** for a closer look. Drag the divider to resize the trackpad. Pinch to zoom and pan with three fingers.
+  - Wide views start with a small bar below the desktop. Swipe up on the bar to type. Swipe down on the shortcuts to hide the keys. The sliders button expands the controls. Choose **… → Disconnect** to end a session.
+  - Slide to aim. Tap to click, tap with two fingers to right-click, or hold and move to drag. Two fingers scroll horizontally or vertically, even when zoomed in. The **…** menu includes pointer speed and a switch for using the whole screen as a trackpad when the pad is hidden.
+  - On a Mac, the Dock button moves the pointer to the bottom center and brings that edge into view. This assumes the Dock is at the bottom.
+  - Swipe across the shortcut strip for more keys. Tap modifiers before the key you want. Choose **… → System keyboard** for the iOS keyboard. Copy and paste use the remote computer’s clipboard.
+  - Under **… → Picture**, choose **Balanced** for everyday use, **Sharp text** for small type, or **Data saver** to request stronger JPEG compression from servers that support it. Sharp text can use more bandwidth. Changes apply to the current connection.
+  - **Match remote display to view** appears in **Picture** when a single-screen host advertises desktop resizing. This requests a real resolution change, which can move windows for other users. Choose **Restore original display size** before disconnecting if needed. Other hosts can still use Fit and Fill.
+  - **Show session stats** displays the resolution, latest picture encoding, renderer and redraws per second. A still desktop can show zero. Balanced offers Open H.264 alongside the usual VNC formats. The remote server chooses which to send.
+  - For biometric sign-in on supported devices, enable **Remember the password on this device** and **Require Face ID or Touch ID**. For an older saved password, choose **… → Forget saved password** and reconnect to set this up. Biometrics authorize the saved screen sharing credential. If macOS shows a separate lock screen, sign in there as usual.
 - The other device must allow it. On a Mac, turn on **Remote Login** for the terminal and **Screen Sharing** for its screen, in System Settings → General → Sharing. On Linux, an SSH server, or Tailscale SSH.
 - An iPhone or iPad can't be reached this way, since iOS has no SSH or screen sharing server.
 - A device's page shows **Connection** once there is traffic to it: **Direct** when your device and that one found a route to each other, or **Through the network's relay** when they didn't and everything between them goes through the network's server. A relayed device is also marked **Relayed** in the list. The relay works, but it is slower, and a terminal or a shared screen can stall and drop. A few seconds of it when a connection starts are normal. If every device away from yours stays relayed, the network's server probably doesn't answer on UDP 3478: its administrator can check with `covee status`.
+
+### Paired Mac stream (0.1.6 or later)
+
+Both apps need the new streaming feature. If **Connect to Mac stream** is missing, use **Share screen** above.
+
+1. Connect both devices to the same Covee network. On the Mac open **Network** and find **Share this Mac** under the intended network. The stream uses that network’s IPv4 address and TCP port 5901.
+2. Leave **Allow keyboard and mouse** off for viewing. Turn it on before sharing to allow control. Grant Screen Recording permission and, for control, Accessibility permission. Keep the Network page open.
+3. Choose **Share this Mac**. Treat the one-time code like a password. Anyone who can reach the Mac and has the code can use the invitation for the selected level of access.
+4. Within two minutes, open **Devices → your Mac → Connect to Mac stream** on the iPhone or iPad. Enter the code. If a connection fails, create a new invitation.
+5. Choose **Stop sharing** on the Mac to end access. The Mac also stops sharing when you leave the page.
+
+The stream shows the main display using H.264. Fit and Fill change the view locally. To change the Mac’s resolution, enable **Allow temporary display resolution changes** with keyboard and mouse control before sharing. This can move windows. On the viewer choose **… → Picture → Match remote display to view** and match once or keep matching when the view width changes. Rotation and window resizing can trigger a new match. Simply showing the keyboard does not change the width.
+
+Covee chooses a supported display mode, so the aspect ratio may differ from the viewer’s. Mirrored displays are excluded. **Stop matching view width** keeps the current size. **Restore original display size** returns to the initial mode. When sharing ends, Covee tries to restore the original resolution unless someone has since changed it on the Mac. If restoration fails, use System Settings → Displays.
+
+The stream does not relocate the Dock or unlock macOS. Keyboard shortcuts assume a US layout. macOS Screen Sharing can remain off for this mode.
 
 **Signing in to servers without keys.** On a Linux server that runs Tailscale, turn on Tailscale SSH:
 

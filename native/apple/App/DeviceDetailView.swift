@@ -16,6 +16,8 @@ struct DeviceDetailView: View {
     @State private var lastPath: PeerPath?
     #if os(iOS)
     @State private var terminal: TerminalSession?
+    @State private var pairing = false
+    @State private var invitation = ""
     @State private var screen: ScreenShareSession?
     #else
     @Environment(\.openWindow) private var openWindow
@@ -40,6 +42,19 @@ struct DeviceDetailView: View {
             if let path { lastPath = path }
         }
         #if os(iOS)
+        .alert("Connect to Mac stream", isPresented: $pairing) {
+            SecureField("One-time code", text: $invitation)
+                .textInputAutocapitalization(.never)
+            Button("Connect") {
+                defer { invitation = "" }
+                guard let peer, let code = DesktopPairing.normalized(invitation) else { return }
+                screen = ScreenShareSession(target: RemoteTarget(peer: peer, network: network),
+                                            port: DesktopPairing.port, pairingCode: code)
+            }.disabled(DesktopPairing.normalized(invitation) == nil)
+            Button("Cancel", role: .cancel) { invitation = "" }
+        } message: {
+            Text("On the Mac, open Covee → Network → Share this Mac. Paste the 32-character code here.")
+        }
         .fullScreenCover(item: $terminal) { session in
             NavigationStack { TerminalScreen(session: session) { terminal = nil } }
         }
@@ -84,6 +99,13 @@ struct DeviceDetailView: View {
                             .disabled(!peer.online)
                         Text(screenCaption(target)).font(.caption).foregroundStyle(.secondary)
                     }
+                    #if os(iOS)
+                    if target.isMac {
+                        Button { pairing = true } label: {
+                            Label("Connect to Mac stream", systemImage: "display.and.arrow.down")
+                        }.disabled(!peer.online)
+                    }
+                    #endif
                 }
             } else {
                 Section {

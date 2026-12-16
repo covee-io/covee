@@ -135,6 +135,11 @@ private struct NetworkView: View {
                                     LabeledContent("Overlay address") { Text(ip).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
                                 }
                                 LabeledContent("Visible devices", value: "\(connection.status.peers.count)")
+                                #if os(macOS)
+                                if let ip = connection.status.ips.first(where: { !$0.contains(":") }) {
+                                    MacDesktopSharing(address: ip).id(connection.controlURL)
+                                }
+                                #endif
                                 if connection.standIns == true {
                                     Text("Some of this network's devices have addresses that another network you are connected to also uses. This device reaches them at other addresses, shown under Devices; their names work as always.")
                                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

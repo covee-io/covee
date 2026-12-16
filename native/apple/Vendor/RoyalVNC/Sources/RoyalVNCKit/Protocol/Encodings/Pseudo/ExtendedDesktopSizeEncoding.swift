@@ -9,6 +9,7 @@ import Foundation
 extension VNCProtocol {
 	struct ExtendedDesktopSizeEncoding: VNCReceivablePseudoEncoding {
 		let encodingType = VNCPseudoEncodingType.extendedDesktopSize.rawValue
+        let received: ([VNCProtocol.Screen], UInt16?) -> Void
 	}
 }
 
@@ -41,9 +42,7 @@ extension VNCProtocol.ExtendedDesktopSizeEncoding {
 		let reasonNum = rectangle.xPosition
 		let userRequestedChangeStatusNum = rectangle.yPosition
 
-		// If reason is nil, it indicates a server-side change
-		_ = Reason(rawValue: reasonNum)
-		_ = UserRequestedChangeStatus(rawValue: userRequestedChangeStatusNum)
+        let status = reasonNum == Reason.changedBecauseClientRequestedIt.rawValue ? userRequestedChangeStatusNum : nil
 
 		let newSize = rectangle.region.size
 
@@ -58,6 +57,9 @@ extension VNCProtocol.ExtendedDesktopSizeEncoding {
 			screens.append(screen)
 		}
 
+        received(screens, status)
+        // A rejected request carries no replacement framebuffer.
+        if let status, status != 0 { return }
 		framebuffer.resize(to: newSize,
 						   screens: screens)
 	}

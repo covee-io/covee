@@ -34,7 +34,7 @@ public extension VNCConnection {
 
 		let sendPixelFormatMessage = VNCProtocol.SetPixelFormat(pixelFormat: newPixelFormat)
 
-		clientToServerMessageQueue.enqueue(sendPixelFormatMessage)
+		outbound.enqueue(sendPixelFormatMessage)
 
 		recreateFramebuffer(size: framebuffer.size,
 							screens: framebuffer.screens,

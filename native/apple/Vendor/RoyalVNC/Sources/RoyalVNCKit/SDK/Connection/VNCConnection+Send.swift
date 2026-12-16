@@ -9,13 +9,16 @@ extension VNCConnection {
 	func startSendLoop() {
         logger.logDebug("Starting send loop")
 
-		sendTask = Task(priority: taskPriority) {
-			while !state.disconnectRequested,
-                  connection.isReady {
+		// Wake immediately for input. The stream serializes concurrent producers
+		// and finishing it on disconnect releases an idle consumer.
+		sendTask = Task(priority: taskPriority) { [weak self, stream = outbound.stream] in
+			for await entry in stream {
+				guard let self, !self.state.disconnectRequested, self.connection.isReady else { return }
 				do {
-					try await send()
+					try await self.sendMessage(self.outbound.take(entry))
 				} catch {
-					handleBreakingError(error)
+					self.handleBreakingError(error)
+					return
 				}
 			}
 		}
@@ -59,18 +62,6 @@ extension VNCConnection {
 }
 
 private extension VNCConnection {
-	func send() async throws {
-		guard !state.disconnectRequested,
-              connection.isReady,
-			  let message = clientToServerMessageQueue.dequeue() else {
-			try await Task.sleep(seconds: 0.01)
-
-			return
-		}
-
-		try await sendMessage(message)
-	}
-
 	func sendFramebufferUpdateRequest(incremental: Bool,
 									  region: VNCRegion) async throws {
 		let framebufferUpdateRequest = VNCProtocol.FramebufferUpdateRequest(incremental: incremental,

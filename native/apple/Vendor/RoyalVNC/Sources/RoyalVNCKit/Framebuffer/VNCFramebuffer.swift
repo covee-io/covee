@@ -26,6 +26,22 @@ import AppKit
 #endif
 public final class VNCFramebuffer: NSObjectOrAnyObject {
 	// MARK: - Public Properties
+    private let encodingLock = NSLock()
+    private var lastEncoding: VNCFrameEncodingType?
+
+    public var latestFrameEncoding: VNCFrameEncodingType? {
+        encodingLock.lock()
+        defer { encodingLock.unlock() }
+        return lastEncoding
+    }
+
+    func recordEncoding(_ encoding: VNCEncodingType) {
+        guard let type = VNCFrameEncodingType(rawValue: encoding), type != .copyRect else { return }
+        encodingLock.lock()
+        lastEncoding = type
+        encodingLock.unlock()
+    }
+
     /// The framebuffer's size in pixels.
 	public let size: VNCSize
 
@@ -902,3 +918,29 @@ extension VNCFramebuffer {
 	}
 }
 */
+
+extension VNCFramebuffer {
+    /// VideoToolbox already produced opaque BGRA. Copy only the requested
+    /// rectangle, skipping row padding and any extra encoded edge pixels.
+    func updateVideo(_ image: CVPixelBuffer, region: VNCRegion) throws {
+        let w = Int(region.size.width), h = Int(region.size.height)
+        guard isValidRegion(region), destinationProperties.bytesPerPixel == 4,
+              CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferGetWidth(image) >= w, CVPixelBufferGetHeight(image) >= h,
+              CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else {
+            throw VNCError.protocol(.invalidData)
+        }
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        guard let src = CVPixelBufferGetBaseAddress(image) else { throw VNCError.protocol(.invalidData) }
+        let stride = CVPixelBufferGetBytesPerRow(image)
+        let rowBytes = destinationProperties.bytesPerRow
+        let offset = Int(region.location.y) * rowBytes + Int(region.location.x) * 4
+        guard offset + (h - 1) * rowBytes + w * 4 <= surfaceByteCount else { throw VNCError.protocol(.invalidData) }
+        lockSurfaceReadWrite()
+        defer { unlockSurfaceReadWrite() }
+        for row in 0..<h {
+            surfaceAddress.advanced(by: offset + row * rowBytes).copyMemory(from: src.advanced(by: row * stride), byteCount: w * 4)
+        }
+        framebufferHasBeenUpdatedAtLeastOnce = true
+    }
+}

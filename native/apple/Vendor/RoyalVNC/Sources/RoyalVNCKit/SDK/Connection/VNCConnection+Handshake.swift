@@ -307,8 +307,6 @@ private extension VNCConnection {
 
 		self.framebuffer = newFramebuffer
 
-		clientToServerMessageQueue.clear()
-
 		notifyDelegateAboutFramebufferCreation(newFramebuffer)
 	}
 

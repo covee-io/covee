@@ -66,9 +66,15 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	let clipboard: VNCClipboard
 	let clipboardMonitor: VNCClipboardMonitor
 
-	var clientToServerMessageQueue = Queue<VNCSendableMessage>()
+	let outbound = OutboundMessages()
 
     var mouseButtonState: VNCProtocol.MousePointerButton = [ ]
+
+#if canImport(Network)
+    /// Set before connecting. Native Covee sessions require paired TLS.
+    public var remoteDesktopName: String? { state.desktopName }
+    public var desktopTLS: NWProtocolTLS.Options?
+#endif
 
     lazy var connection: some NetworkConnection = {
         let connectionSettings = NetworkConnectionSettings(connectionTimeout: 15,
@@ -77,7 +83,7 @@ public final class VNCConnection: NSObjectOrAnyObject {
 
         // NOTE: To test SocketNetworkConnection on Darwin (macOS, iOS, etc.), comment out the the #if
 #if canImport(Network)
-        let connection = NWConnection(settings: connectionSettings)
+        let connection = BufferedDesktopConnection(settings: connectionSettings, tls: desktopTLS)
 #else
 		let connection = SocketNetworkConnection(settings: connectionSettings)
 #endif
@@ -99,6 +105,9 @@ public final class VNCConnection: NSObjectOrAnyObject {
 
 		let encs: Encodings = [
 			// Frame Encodings
+			VNCFrameEncodingType.openH264.rawValue: OpenH264Encoding { [weak self] in
+                try? self?.requestImagePreference(.balanced, allowVideo: false)
+            },
 			VNCFrameEncodingType.copyRect.rawValue: VNCProtocol.CopyRectEncoding(),
             VNCFrameEncodingType.tight.rawValue: VNCProtocol.TightEncoding(),
             VNCFrameEncodingType.zlib.rawValue: VNCProtocol.ZlibEncoding(zStream: sharedZStream),
@@ -111,7 +120,15 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			// Pseudo Encodings
 			VNCPseudoEncodingType.lastRect.rawValue: VNCProtocol.LastRectEncoding(),
 			VNCPseudoEncodingType.continuousUpdates.rawValue: VNCProtocol.ContinuousUpdatesEncoding(),
-			VNCPseudoEncodingType.extendedDesktopSize.rawValue: VNCProtocol.ExtendedDesktopSizeEncoding(),
+			VNCPseudoEncodingType.extendedDesktopSize.rawValue: VNCProtocol.ExtendedDesktopSizeEncoding { [weak self] screens, status in
+                guard let self else { return }
+                if status == nil || status == 0 {
+                    self.layoutLock.lock()
+                    self.singleDisplay = screens.count == 1 ? screens[0] : nil
+                    self.layoutLock.unlock()
+                }
+                self.layoutChanged?(self.canResizeDesktop, status)
+            },
 			VNCPseudoEncodingType.desktopSize.rawValue: VNCProtocol.DesktopSizeEncoding(),
 			VNCPseudoEncodingType.desktopName.rawValue: VNCProtocol.DesktopNameEncoding(),
 			VNCPseudoEncodingType.cursor.rawValue: VNCProtocol.CursorEncoding(),
@@ -132,7 +149,37 @@ public final class VNCConnection: NSObjectOrAnyObject {
 		return encs
 	}()
 
-	func orderedEncodingTypes() throws -> [VNCEncodingType] {
+	private let layoutLock = NSLock()
+    private var singleDisplay: VNCProtocol.Screen?
+    public var layoutChanged: ((Bool, UInt16?) -> Void)?
+    public var canResizeDesktop: Bool {
+        layoutLock.lock()
+        defer { layoutLock.unlock() }
+        return singleDisplay != nil
+    }
+
+    public func requestDesktopSize(width: UInt16, height: UInt16) -> Bool {
+        layoutLock.lock()
+        defer { layoutLock.unlock() }
+        guard let screen = singleDisplay, width > 0, height > 0 else { return false }
+        outbound.enqueue(ResizeDesktop(width: width, height: height, id: screen.id, flags: screen.flags))
+        return true
+    }
+
+    public enum ImagePreference { case balanced, text, lowBandwidth }
+
+    /// Change the negotiated encodings in place. Request a full refresh so a
+    /// static desktop can regain detail lost in a previous JPEG update.
+    public func requestImagePreference(_ preference: ImagePreference, allowVideo: Bool = true) throws {
+        let types = try orderedEncodingTypes(preference).filter { allowVideo || $0 != VNCFrameEncodingType.openH264.rawValue }
+        outbound.enqueue(VNCProtocol.SetEncodings(encodingTypes: types))
+        if let size = framebuffer?.size {
+            outbound.enqueue(VNCProtocol.FramebufferUpdateRequest(incremental: false,
+                xPosition: 0, yPosition: 0, width: size.width, height: size.height))
+        }
+    }
+
+    func orderedEncodingTypes(_ preference: ImagePreference = .balanced) throws -> [VNCEncodingType] {
 		// Frame Encodings (Required)
 		var encs: [VNCEncodingType] = [
 			VNCFrameEncodingType.copyRect.rawValue
@@ -140,6 +187,14 @@ public final class VNCConnection: NSObjectOrAnyObject {
 
 		// Frame Encodings (Customizable)
 		var customizedFrameEncodings = settings.frameEncodings.map({ $0.rawValue })
+        if preference == .text {
+            customizedFrameEncodings.removeAll {
+                $0 == VNCFrameEncodingType.tight.rawValue || $0 == VNCFrameEncodingType.openH264.rawValue
+            }
+        }
+        if preference == .lowBandwidth {
+            customizedFrameEncodings.removeAll { $0 == VNCFrameEncodingType.openH264.rawValue }
+        }
 
 		// TODO: Remove once we support ZRLE for non-24-bit pixel formats
 		if let pixelFormat = state.pixelFormat,
@@ -177,8 +232,8 @@ public final class VNCConnection: NSObjectOrAnyObject {
 		])
 
 		if usesTightEncoding {
-            // TODO: Make configurable
-			encs.append(VNCPseudoEncodingType.jpegQualityLevel6.rawValue)
+            encs.append(preference == .lowBandwidth ? VNCPseudoEncodingType.jpegQualityLevel3.rawValue :
+                        VNCPseudoEncodingType.jpegQualityLevel6.rawValue)
 		}
 
 		let uniqueEncs = encs.uniqued()
@@ -289,6 +344,7 @@ extension VNCConnection {
 		guard !state.disconnectRequested else { return }
 
 		state.disconnectRequested = true
+		outbound.finish()
 		updateConnectionState(.disconnecting)
 
 		connection.setStatusUpdateHandler(nil)
@@ -382,4 +438,24 @@ private extension VNCConnection {
 	func connectionDidFail(error: VNCError) {
 		handleBreakingError(error)
 	}
+}
+
+/// RFB SetDesktopSize. Preserve the existing screen identity and flags.
+private struct ResizeDesktop: VNCSendableMessage {
+    let messageType: UInt8 = 251
+    let width, height: UInt16
+    let id, flags: UInt32
+    var data: Data {
+        var bytes = Data([messageType, 0])
+        bytes.append(width, bigEndian: true)
+        bytes.append(height, bigEndian: true)
+        bytes.append(contentsOf: [1, 0])
+        bytes.append(id, bigEndian: true)
+        bytes.append(UInt32(0), bigEndian: true)
+        bytes.append(width, bigEndian: true)
+        bytes.append(height, bigEndian: true)
+        bytes.append(flags, bigEndian: true)
+        return bytes
+    }
+    func send(connection: NetworkConnectionWriting) async throws { try await connection.write(data: data) }
 }

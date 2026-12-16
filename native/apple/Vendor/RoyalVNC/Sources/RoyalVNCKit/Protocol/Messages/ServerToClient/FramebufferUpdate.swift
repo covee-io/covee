@@ -60,6 +60,9 @@ extension VNCProtocol.FramebufferUpdate {
 
 				logger.logDebug("Finished decoding frame rectangle \(idx + 1)/\(numberOfRectangles)")
 
+				if !(frameEncoding is OpenH264Encoding) {
+					framebuffer.recordEncoding(frameEncoding.encodingType)
+				}
 				rectangles.append(rectangle)
 			} else if let pseudoEncoding = encoding as? VNCPseudoEncoding {
 				if pseudoEncoding as? VNCProtocol.LastRectEncoding != nil {

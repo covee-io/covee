@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: '5.0'
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ''
-    MARKETING_VERSION: '0.1.5'
+    MARKETING_VERSION: '0.1.6'
     # Quoted: unquoted, a JSON round trip of this spec turned it into YES.
     CURRENT_PROJECT_VERSION: '1'
     # '-development' selects the entitlements for archiving with development signing
@@ -43,6 +43,7 @@ targets:
         includes: ['*.swift']
       - path: Shared
         includes: ['*.swift']
+      - DesktopHost
       - path: Remote
         includes: ['*.swift']
         excludes: ['ScreenShare/**']
@@ -207,6 +208,8 @@ targets:
     platform: macOS
     sources:
       - RemoteTests
+      - DesktopHost
+      - Remote/DesktopPairing.swift
       - Remote/SSHShell.swift
       - Remote/SSHIdentity.swift
       - Remote/RemoteAccessStore.swift

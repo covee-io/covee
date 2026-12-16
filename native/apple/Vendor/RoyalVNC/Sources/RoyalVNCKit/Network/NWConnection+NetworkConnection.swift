@@ -10,10 +10,15 @@ import Network
 
 extension NWConnection: NetworkConnection {
     convenience init(settings: NetworkConnectionSettings) {
+        self.init(settings: settings, tls: nil)
+    }
+
+    convenience init(settings: NetworkConnectionSettings, tls: NWProtocolTLS.Options?) {
         let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
         tcpOptions.connectionTimeout = settings.connectionTimeout
 
-        let connectionParameters = NWParameters(tls: nil,
+        let connectionParameters = NWParameters(tls: tls,
                                                 tcp: tcpOptions)
 
         connectionParameters.expiredDNSBehavior = .allow
@@ -121,5 +126,49 @@ extension NWConnection: NetworkConnectionWriting {
 			}))
 		}
 	}
+}
+#endif
+
+#if canImport(Network)
+/// RFB parses headers field by field on a single receive task. Fetch the
+/// available TCP bytes once and satisfy small reads from the same packet.
+/// Never wait to fill the buffer. Only the requested minimum is required.
+final class BufferedDesktopConnection: NetworkConnection {
+    private let socket: NWConnection
+    private var pending = Data()
+    private var offset = 0
+
+    convenience init(settings: NetworkConnectionSettings) { self.init(settings: settings, tls: nil) }
+    init(settings: NetworkConnectionSettings, tls: NWProtocolTLS.Options?) {
+        socket = NWConnection(settings: settings, tls: tls)
+    }
+    var status: NetworkConnectionStatus { socket.status }
+    var isReady: Bool { socket.isReady }
+    func start(queue: DispatchQueue) { socket.start(queue: queue) }
+    func cancel() { socket.cancel() }
+    func setStatusUpdateHandler(_ handler: NetworkConnectionStatusUpdateHandler?) {
+        socket.setStatusUpdateHandler(handler)
+    }
+    func write(data: Data) async throws { try await socket.write(data: data) }
+
+    func read(minimumLength: Int, maximumLength: Int) async throws -> Data {
+        guard minimumLength > 0, maximumLength >= minimumLength else { throw VNCError.protocol(.invalidData) }
+        if offset == pending.count {
+            pending = try await socket.read(minimumLength: minimumLength, maximumLength: max(65536, minimumLength))
+            offset = 0
+        }
+        let end = min(pending.count, offset + maximumLength)
+        if offset == 0 && end == pending.count {
+            offset = end
+            return pending
+        }
+        var result = pending.subdata(in: offset..<end)
+        offset = end
+        if result.count < minimumLength {
+            result.append(try await socket.read(minimumLength: minimumLength - result.count,
+                                                maximumLength: maximumLength - result.count))
+        }
+        return result
+    }
 }
 #endif

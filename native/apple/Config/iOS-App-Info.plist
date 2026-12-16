@@ -14,6 +14,7 @@
     <!-- Export compliance, as declared for TestFlight on 2026-10-17: only standard encryption
          (WireGuard, TLS), which App Store Connect classified as needing no documents. -->
     <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <key>NSFaceIDUsageDescription</key><string>Use Face ID to sign in with your saved screen sharing password.</string>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
     <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
