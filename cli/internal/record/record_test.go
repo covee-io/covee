@@ -124,3 +124,27 @@ func TestAddressRangeIsKeptAndAbsentWhenANetworkHasNone(t *testing.T) {
 		t.Fatalf("saving gave a network without its own range one:\n%s", raw)
 	}
 }
+
+func TestOpenUnwritableDirectoryExplainsThePrerequisite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root; permissions cannot be tested")
+	}
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(blocked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(blocked, 0o755)
+	_, err := Open(filepath.Join(blocked, "covee"))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"not writable", "sudo chown", "COVEE_HOME"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error should mention %q:\n%s", want, msg)
+		}
+	}
+}
