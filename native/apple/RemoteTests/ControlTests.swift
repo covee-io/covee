@@ -1,0 +1,348 @@
+import Network
+import XCTest
+
+/// The control pipeline's promises, checked without a screen: the newest
+/// frame wins and only a receipt opens the pipe again, a stalled stream
+/// resynchronizes with a key frame, the coast decays and stops, coordinates
+/// stay on the display, and messages survive the framing byte for byte.
+final class ControlTests: XCTestCase {
+    // MARK: Frame gate
+
+    func testNewestPendingFrameWinsAndKeyFrameIsNotReplaced() {
+        let gate = ControlFrameGate()
+        gate.offer(Data([1]), isKeyFrame: true, sequence: 1)
+        XCTAssertEqual(gate.nextFrame(now: 0)?.sequence, 1)
+        // A key frame arrives while the first is in flight…
+        gate.offer(Data([2]), isKeyFrame: true, sequence: 2)
+        // …then deltas. The key frame must survive them, because the receiver
+        // cannot use a delta before it.
+        XCTAssertFalse(gate.offer(Data([3]), isKeyFrame: false, sequence: 3))
+        XCTAssertTrue(gate.offer(Data([4]), isKeyFrame: false, sequence: 4) == false)
+        XCTAssertTrue(gate.acknowledge(sequence: 1, now: 0.02))
+        let next = gate.nextFrame(now: 0.03)
+        XCTAssertEqual(next?.sequence, 2)
+        XCTAssertTrue(next?.isKeyFrame == true)
+    }
+
+    func testNewerDeltaReplacesOlderPendingDelta() {
+        let gate = ControlFrameGate()
+        gate.offer(Data([1]), isKeyFrame: true, sequence: 1)
+        XCTAssertEqual(gate.nextFrame(now: 0)?.sequence, 1)
+        gate.offer(Data([2]), isKeyFrame: false, sequence: 2)
+        gate.offer(Data([3]), isKeyFrame: false, sequence: 3)
+        XCTAssertTrue(gate.acknowledge(sequence: 1, now: 0.02))
+        XCTAssertEqual(gate.nextFrame(now: 0.03)?.sequence, 3)
+    }
+
+    func testOnlyOneFrameInFlightUntilItsExactReceipt() {
+        let gate = ControlFrameGate()
+        gate.offer(Data([1]), isKeyFrame: true, sequence: 1)
+        XCTAssertEqual(gate.nextFrame(now: 0)?.sequence, 1)
+        gate.offer(Data([2]), isKeyFrame: false, sequence: 2)
+        // No second send while a receipt is owed, no matter how fresh.
+        XCTAssertNil(gate.nextFrame(now: 0.1))
+        // A stale or duplicate receipt opens nothing.
+        XCTAssertFalse(gate.acknowledge(sequence: 99, now: 0.11))
+        XCTAssertNil(gate.nextFrame(now: 0.12))
+        XCTAssertTrue(gate.acknowledge(sequence: 1, now: 0.13))
+        XCTAssertFalse(gate.acknowledge(sequence: 1, now: 0.14))
+        XCTAssertEqual(gate.nextFrame(now: 0.15)?.sequence, 2)
+    }
+
+    func testSilentStreamResynchronizesWithAKeyFrameOnly() {
+        let gate = ControlFrameGate()
+        gate.offer(Data([1]), isKeyFrame: true, sequence: 1)
+        _ = gate.nextFrame(now: 0)
+        gate.offer(Data([2]), isKeyFrame: false, sequence: 2)
+        // Before the stall a delta still cannot overtake the missing receipt.
+        XCTAssertNil(gate.nextFrame(now: 1.0))
+        XCTAssertTrue(gate.wantsKeyFrame(now: 0.5))
+        gate.offer(Data([3]), isKeyFrame: true, sequence: 3)
+        let stalled = gate.nextFrame(now: ControlPolicy.receiptTimeoutSeconds + 0.1)
+        XCTAssertEqual(stalled?.sequence, 3)
+        XCTAssertTrue(stalled?.isKeyFrame == true)
+    }
+
+    func testResetForgetsTheFrameInFlight() {
+        let gate = ControlFrameGate()
+        gate.offer(Data([1]), isKeyFrame: true, sequence: 1)
+        _ = gate.nextFrame(now: 0)
+        gate.offer(Data([2]), isKeyFrame: false, sequence: 2)
+        gate.reset()
+        // An old receipt after a reset is stale; the next offer goes out.
+        XCTAssertFalse(gate.acknowledge(sequence: 1, now: 0.5))
+        gate.offer(Data([5]), isKeyFrame: true, sequence: 5)
+        XCTAssertEqual(gate.nextFrame(now: 0.6)?.sequence, 5)
+        XCTAssertTrue(gate.wantsKeyFrame(now: 0.1))
+    }
+
+    // MARK: Coaster
+
+    func testCoastMovesDecayAndEndWithTheEndedPhase() {
+        let coaster = ControlCoaster()
+        coaster.launch(velocityX: 2, velocityY: -1, now: 0)
+        XCTAssertTrue(coaster.isRunning)
+        var t = 0.0
+        var lastDX = Double.infinity
+        var distance = 0.0
+        var phases: [ControlScrollPhase] = []
+        for _ in 0..<600 {
+            t += 1 / ControlPolicy.coasterTickRate
+            guard let output = coaster.tick(now: t) else { break }
+            phases.append(output.phase)
+            // Momentum keeps the lift-off direction and slows every tick.
+            XCTAssertGreaterThanOrEqual(output.dx, 0)
+            XCTAssertLessThanOrEqual(output.dy, 0)
+            XCTAssertLessThan(output.dx, lastDX)
+            lastDX = output.dx
+            distance += output.dx
+        }
+        XCTAssertFalse(coaster.isRunning)
+        XCTAssertEqual(phases.last, .ended)
+        XCTAssertTrue(phases.dropLast().allSatisfy { $0 == .coast })
+        // Exponential decay over five-per-second loses everything but ~e^-∞:
+        // the total travel is speed / decay (2 / 5), within one tick of slop.
+        XCTAssertEqual(distance, 2 / ControlPolicy.coastDecayPerSecond(), accuracy: 0.01)
+    }
+
+    func testTinyLiftDoesNotCoastAndStopCancels() {
+        let coaster = ControlCoaster()
+        coaster.launch(velocityX: 0.001, velocityY: 0, now: 0)
+        XCTAssertFalse(coaster.isRunning)
+        XCTAssertNil(coaster.tick(now: 0.02))
+        coaster.launch(velocityX: 3, velocityY: 0, now: 0)
+        coaster.stop()
+        XCTAssertNil(coaster.tick(now: 0.02))
+        XCTAssertFalse(coaster.isRunning)
+    }
+
+    func testSlowTickKeepsItsDistance() {
+        // One long tick must travel about as far as many short ones: the
+        // decay is integrated, not sampled.
+        let slow = ControlCoaster()
+        slow.launch(velocityX: 1, velocityY: 0, now: 0)
+        let oneTick = slow.tick(now: 0.05)!
+        let fast = ControlCoaster()
+        fast.launch(velocityX: 1, velocityY: 0, now: 0)
+        var many = 0.0
+        for step in 1...3 { many += fast.tick(now: Double(step) * 0.05 / 3)!.dx }
+        XCTAssertEqual(oneTick.dx, many, accuracy: 0.000_001)
+    }
+
+    func testLatestPositionWins() {
+        let latest = ControlLatest<Int>()
+        latest.offer(1)
+        latest.offer(2)
+        latest.offer(3)
+        XCTAssertEqual(latest.take(), 3)
+        XCTAssertNil(latest.take())
+    }
+
+    // MARK: Coordinates
+
+    func testNormalizedPointMapsIntoTheDisplayAndStaysInside() {
+        let display = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let middle = controlPointToScreen(x: 0.5, y: 0.5, display: display)
+        XCTAssertEqual(middle.x, -720, accuracy: 0.001)
+        XCTAssertEqual(middle.y, 450, accuracy: 0.001)
+        let corner = controlPointToScreen(x: 1, y: 1, display: display)
+        XCTAssertEqual(corner.x, display.maxX - 1)
+        XCTAssertEqual(corner.y, display.maxY - 1)
+        let beyond = controlPointToScreen(x: 4, y: -3, display: display)
+        XCTAssertEqual(beyond.x, display.maxX - 1)
+        XCTAssertEqual(beyond.y, display.minY)
+    }
+
+    func testClampOnEmptyRectLeavesThePointAlone() {
+        let point = controlClamp(point: (5, 5), to: .zero)
+        XCTAssertEqual(point.x, 5)
+        XCTAssertEqual(point.y, 5)
+    }
+
+    // MARK: Framing
+
+    func testFramesRoundTripAcrossPartialReads() throws {
+        let first = Data("hello".utf8)
+        let second = Data("world, again".utf8)
+        var buffer = ControlFrame.wrap(first) + ControlFrame.wrap(second)
+        // Only the first three bytes have arrived: nothing is taken, nothing
+        // is lost.
+        var partial = buffer.prefix(3)
+        var partialBuffer = Data(partial)
+        XCTAssertNil(try ControlFrame.next(buffer: &partialBuffer))
+        XCTAssertEqual(partialBuffer.count, 3)
+        // A header but not the payload: still waiting.
+        var half = buffer.prefix(10)
+        var halfBuffer = Data(half)
+        XCTAssertNil(try ControlFrame.next(buffer: &halfBuffer))
+        XCTAssertEqual(halfBuffer.count, 10)
+        // The partial reads consumed nothing from the full buffer.
+        XCTAssertEqual(try ControlFrame.next(buffer: &buffer), first)
+        XCTAssertEqual(try ControlFrame.next(buffer: &buffer), second)
+        XCTAssertNil(try ControlFrame.next(buffer: &buffer))
+        XCTAssertTrue(buffer.isEmpty)
+    }
+
+    func testBadMagicAndOversizedFramesAreRejected() {
+        var wrong = ControlFrame.wrap(Data([1]))
+        wrong[0] ^= 0xFF
+        XCTAssertThrowsError(try ControlFrame.next(buffer: &wrong))
+        var big = Data(ControlProtocol.magic)
+        var length = UInt32(ControlProtocol.maxMessageBytes + 1).littleEndian
+        withUnsafeBytes(of: &length) { big.append(contentsOf: $0) }
+        XCTAssertThrowsError(try ControlFrame.next(buffer: &big))
+    }
+
+    func testMessagesSurviveEncodingAndOmitEmptyFields() throws {
+        let message = ControlMessage.make("videoFrame") {
+            $0.seq = 7
+            $0.isKeyFrame = true
+            $0.data = Data([0, 1, 2, 255]).base64EncodedString()
+            $0.width = 1920
+            $0.height = 1080
+        }
+        let framed = try ControlMessage.encode(message)
+        var buffer = framed
+        let payload = try XCTUnwrap(ControlFrame.next(buffer: &buffer))
+        let text = try XCTUnwrap(String(data: payload, encoding: .utf8))
+        XCTAssertFalse(text.contains("null"), "empty fields stay off the wire")
+        let decoded = try ControlMessage.decode(payload)
+        XCTAssertEqual(decoded.type, "videoFrame")
+        XCTAssertEqual(decoded.seq, 7)
+        XCTAssertEqual(decoded.isKeyFrame, true)
+        XCTAssertEqual(decoded.data, message.data)
+        XCTAssertNil(decoded.kind)
+    }
+
+    func testPairingCodesRoundTripAsHex() {
+        let key = Data((0..<32).map { UInt8($0 * 7 % 256) })
+        XCTAssertEqual(Data(controlHex: key.controlHex), key)
+        XCTAssertNil(Data(controlHex: "abc"))
+        XCTAssertNil(Data(controlHex: "zz"))
+    }
+
+    // MARK: Tuning policy
+
+    func testCaptureAndBitrateChoicesFollowTheRecoveredRules() {
+        XCTAssertEqual(ControlPolicy.captureFrameRate(requested: 0), 30)
+        XCTAssertEqual(ControlPolicy.captureFrameRate(requested: -4), 30)
+        XCTAssertEqual(ControlPolicy.captureFrameRate(requested: 240), 60)
+        XCTAssertEqual(ControlPolicy.captureQueueDepth(frameRate: 30), 31)
+        let rates = ControlPolicy.bitrate(width: 1920, height: 1080, frameRate: 30)
+        XCTAssertEqual(rates.burstBytesPerSecond, rates.average / 8 * 3 / 2)
+        // Late receipts ease off, quick ones climb, and neither escapes its
+        // floor or ceiling.
+        XCTAssertEqual(ControlPolicy.adaptBitrate(current: 8_000_000, averageReceiptMilliseconds: 120, ceiling: 20_000_000), 6_000_000)
+        XCTAssertEqual(ControlPolicy.adaptBitrate(current: 1_100_000, averageReceiptMilliseconds: 120, ceiling: 20_000_000), 1_000_000)
+        XCTAssertEqual(ControlPolicy.adaptBitrate(current: 8_000_000, averageReceiptMilliseconds: 10, ceiling: 8_500_000), 8_500_000)
+        XCTAssertEqual(ControlPolicy.adaptBitrate(current: 8_000_000, averageReceiptMilliseconds: 50, ceiling: 20_000_000), 8_000_000)
+    }
+
+    func testAnnexBSplitsBothStartCodeLengths() {
+        // VPS, SPS, PPS then slice data: a four-byte start code, then a
+        // three-byte one, with 00 00 bytes inside a payload not mistaken for
+        // a start code on their own.
+        let vps: [UInt8] = [0x40, 0x01, 0x0C]
+        let sps: [UInt8] = [0x42, 0x01, 0x01, 0x00, 0x00, 0x1F]
+        let slice: [UInt8] = [0x26, 0x01, 0xAF, 0x00, 0x00, 0x03, 0x01]
+        var stream: [UInt8] = [0, 0, 0, 1]
+        stream += vps
+        stream += [0, 0, 1]
+        stream += sps
+        stream += [0, 0, 0, 1]
+        stream += slice
+        let units = ControlVideoEncoder.splitAnnexB(Data(stream))
+        XCTAssertEqual(units, [Data(vps), Data(sps), Data(slice)])
+    }
+
+    func testNamedKeyCodesAreTheSameOnBothEnds() {
+        XCTAssertEqual(ControlNamedKeyCodes.code(for: "esc"), 53)
+        XCTAssertEqual(ControlNamedKeyCodes.code(for: "left"), 123)
+        XCTAssertNil(ControlNamedKeyCodes.code(for: "not-a-key"))
+    }
+
+    // MARK: App fit
+
+    func testFitCanvasKeepsAspectAndEvenPixels() {
+        // A Retina terminal window: 900×600 points at 2× stays 1800×1200.
+        XCTAssertEqual(ControlPolicy.fitCanvasSize(window: CGSize(width: 900, height: 600), captureScale: 2),
+                       CGSize(width: 1800, height: 1200))
+        // Aspect survives the cap: a 3:2 window stays 3:2 and both sides even.
+        let capped = ControlPolicy.fitCanvasSize(window: CGSize(width: 2000, height: 1500), captureScale: 2)
+        XCTAssertLessThanOrEqual(capped.width, 2560)
+        XCTAssertLessThanOrEqual(capped.height, 1600)
+        XCTAssertEqual(Int(capped.width) % 2, 0)
+        XCTAssertEqual(Int(capped.height) % 2, 0)
+        XCTAssertEqual(capped.width / capped.height, 4 / 3, accuracy: 0.01)
+        // A tiny window still encodes (the encoder needs at least 2×2).
+        let tiny = ControlPolicy.fitCanvasSize(window: CGSize(width: 1, height: 1), captureScale: 1)
+        XCTAssertGreaterThanOrEqual(tiny.width, 2)
+        XCTAssertGreaterThanOrEqual(tiny.height, 2)
+        // An unknown scale is treated as 1× rather than shrinking the window.
+        XCTAssertEqual(ControlPolicy.fitCanvasSize(window: CGSize(width: 800, height: 500), captureScale: 0),
+                       CGSize(width: 800, height: 500))
+    }
+
+    func testFitPreferenceSurvivesTheFraming() throws {
+        var buffer = try ControlMessage.encode(ControlMessage.make("setDisplayFit") { $0.fit = true })
+        let on = try ControlMessage.decode(ControlFrame.next(buffer: &buffer)!)
+        XCTAssertEqual(on.type, "setDisplayFit")
+        XCTAssertEqual(on.fit, true)
+        var back = try ControlMessage.encode(ControlMessage.make("setFit") {
+            $0.fit = false
+            $0.name = "Terminal — ssh"
+        })
+        let off = try ControlMessage.decode(ControlFrame.next(buffer: &back)!)
+        XCTAssertEqual(off.fit, false)
+        XCTAssertEqual(off.name, "Terminal — ssh")
+    }
+
+    // MARK: Wire
+
+    /// Messages cross a real TCP connection in order, including payloads
+    /// larger than one receive chunk, and both sides agree on the framing.
+    func testWireDeliversEveryMessageInOrder() {
+        let ready = expectation(description: "listener ready")
+        let receivedAll = expectation(description: "all messages received")
+        let listener = try! NWListener(using: .tcp)
+        let collected = OrderedBox()
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+        }
+        var serverWire: ControlWire?
+        listener.newConnectionHandler = { connection in
+            let wire = ControlWire(connection)
+            wire.onMessage = { message in
+                collected.append(message.seq ?? 0)
+                if collected.count == 50 { receivedAll.fulfill() }
+            }
+            wire.start()
+            serverWire = wire
+        }
+        listener.start(queue: .global())
+        wait(for: [ready], timeout: 5)
+        let client = ControlWire(NWConnection(host: "127.0.0.1", port: listener.port!,
+                                              using: NWParameters(tls: nil, tcp: ControlWire.tunedTCP())))
+        client.start()
+        for index in 1...50 {
+            client.send(ControlMessage.make("input") {
+                $0.seq = UInt64(index)
+                // The last one carries a payload bigger than one read chunk.
+                $0.text = index == 50 ? String(repeating: "x", count: 600_000) : "tap"
+            })
+        }
+        wait(for: [receivedAll], timeout: 10)
+        XCTAssertEqual(collected.values, Array(1...50).map(UInt64.init))
+        client.close()
+        serverWire?.close()
+        listener.cancel()
+    }
+
+    private final class OrderedBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [UInt64] = []
+        func append(_ value: UInt64) { lock.lock(); items.append(value); lock.unlock() }
+        var values: [UInt64] { lock.lock(); defer { lock.unlock() }; return items }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return items.count }
+    }
+}

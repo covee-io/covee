@@ -11,6 +11,10 @@ struct DeviceDetailView: View {
     @ObservedObject var controller: TunnelController
     @State private var sshAnswers: Bool?
     @State private var screenAnswers: Bool?
+    #if os(iOS)
+    @State private var controlAnswers: Bool?
+    @State private var control: ControlSession?
+    #endif
     /// The path last seen while this page is open. The extension names one
     /// only around traffic, and the row should stay once it is known.
     @State private var lastPath: PeerPath?
@@ -46,6 +50,9 @@ struct DeviceDetailView: View {
         .fullScreenCover(item: $screen) { session in
             NavigationStack { ScreenShareView(session: session) { screen = nil } }
         }
+        .fullScreenCover(item: $control) { session in
+            NavigationStack { ControlView(session: session) { control = nil } }
+        }
         #endif
     }
 
@@ -79,6 +86,15 @@ struct DeviceDetailView: View {
                             .disabled(!peer.online)
                         Text(sshCaption(target)).font(.caption).foregroundStyle(.secondary)
                     }
+                    #if os(iOS)
+                    if target.isMac {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button { controlMac(target) } label: { Label("Control Mac", systemImage: "iphone") }
+                                .disabled(!peer.online)
+                            Text(controlCaption(target)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    #endif
                     VStack(alignment: .leading, spacing: 4) {
                         Button { shareScreen(target) } label: { Label("Share screen", systemImage: "display") }
                             .disabled(!peer.online)
@@ -122,10 +138,31 @@ struct DeviceDetailView: View {
         guard target.canBeReached else { return }
         async let ssh = PortProbe.isOpen(host: target.address, port: 22)
         async let screen = PortProbe.isOpen(host: target.address, port: 5900)
+        #if os(iOS)
+        async let controlPort = PortProbe.isOpen(host: target.address, port: ControlProtocol.port)
+        let (sshOpen, screenOpen, controlOpen) = await (ssh, screen, controlPort)
+        sshAnswers = sshOpen
+        screenAnswers = screenOpen
+        controlAnswers = controlOpen
+        #else
         let (sshOpen, screenOpen) = await (ssh, screen)
         sshAnswers = sshOpen
         screenAnswers = screenOpen
+        #endif
     }
+
+    #if os(iOS)
+    private func controlCaption(_ target: RemoteTarget) -> String {
+        if controlAnswers == false {
+            return "Covee's remote control is off on the Mac. Turn on “Let my iPhone or iPad control this Mac” in its Covee Settings."
+        }
+        return "Stream the Mac's screen here and steer it: taps, drags, scrolling with momentum and typing."
+    }
+
+    private func controlMac(_ target: RemoteTarget) {
+        control = ControlSession(target: target)
+    }
+    #endif
 
     private func openTerminal(_ target: RemoteTarget) {
         #if os(iOS)

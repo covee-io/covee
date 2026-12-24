@@ -455,6 +455,10 @@ private struct SettingsView: View {
                 }
                 ConnectionHistoryView(status: controller.providerStatus)
                 Divider()
+                #if os(macOS)
+                ControlSettings()
+                Divider()
+                #endif
                 RemoteAccessSettings(hostname: controller.configuration.hostname)
                 Divider()
                 Button("Open-source software") { showsAcknowledgements = true }
@@ -465,6 +469,57 @@ private struct SettingsView: View {
         .sheet(isPresented: $showsAcknowledgements) { AcknowledgementsView { showsAcknowledgements = false } }
     }
 }
+
+#if os(macOS)
+/// Let this Mac be viewed and steered from an iPhone or iPad on the network.
+/// The toggle keeps the Mac listening; the pairing code is what the phone
+/// types the first time. Accessibility and Screen Recording permissions are
+/// asked for on demand, the way the system requires.
+private struct ControlSettings: View {
+    @ObservedObject private var host = ControlHost.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Remote control of this Mac", systemImage: "iphone").font(.headline)
+            Toggle("Let my iPhone or iPad control this Mac", isOn: Binding(
+                get: { host.enabled },
+                set: { host.setEnabled($0) }
+            ))
+            Text("On: this Mac's screen streams to your phone over the network, and your phone's taps, drags and typing steer it — with scrolling momentum, Unicode text and the Mac's own cursor. One controller at a time. The Mac stays awake while a phone is viewing it.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if host.enabled {
+                switch host.state {
+                case .off:
+                    EmptyView()
+                case .waitingForController:
+                    Label("Waiting for your phone to connect.", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.callout).foregroundStyle(.secondary)
+                case .controlled(let who):
+                    Label("Controlled by \(who). Local keyboard and pointer input takes over while you use the Mac.", systemImage: "iphone.gen3")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Text("Pairing code:").font(.callout)
+                    Text(host.pairingCode).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    Button("Copy", systemImage: "doc.on.doc") { host.copyPairingCode() }
+                        .buttonStyle(.borderless)
+                }
+                Button("New pairing code", systemImage: "arrow.triangle.2.circlepath") { host.regeneratePairingCode() }
+                    .buttonStyle(.bordered)
+                Text("Type this code into Covee on the phone, once, the first time you control the Mac. It is stored on both devices.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Allow Accessibility access…", systemImage: "hand.raised") { ControlInputInjector.requestTrust() }
+                    .buttonStyle(.bordered)
+                Text("This Mac needs Screen Recording to show its screen, and Accessibility to move its pointer and type: grant both once in System Settings → Privacy & Security.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let notice = host.notice {
+                    Label(notice, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+}
+#endif
 
 /// Covee's SSH key, for adding it to a device by hand.
 private struct RemoteAccessSettings: View {

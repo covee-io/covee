@@ -59,6 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The Mac keeps listening for its iPhone between uses, even while it
+        // lives only in the menu bar.
+        ControlHost.shared.restore()
         let center = NotificationCenter.default
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didDeminiaturizeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in

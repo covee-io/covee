@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-24)
 
+- Mac streaming is new in this version: 0.1.6's **Share this Mac** viewer is replaced by the control session below. Share the Mac again from Settings and pair the phone once more; the old pairing code no longer works.
+- Covee for iPhone and iPad can control your Mac: its screen arrives as a live video stream, and your taps, drags, scrolling and typing steer it. On the Mac, turn on **Let my iPhone or iPad control this Mac** in Settings and type the pairing code into Covee on the phone once. The stream is shaped for speed: only the newest frame is kept, scrolling carries on after your fingers lift, text is typed exactly as entered, and the Mac's own cursor is shown. While you use the Mac yourself, the phone stands down; a phone viewing the Mac keeps it awake.
+- While controlling a Mac, **Fit app** shows just the app you are working in, sized for the phone, instead of the whole desktop. Covee follows the app you switch to; turning it off shows the whole screen again.
 - `covee setup` and `covee status` check from your computer that the server answers on UDP 3478, which devices need to connect to each other directly. Before, a network whose router or cloud firewall let only TCP 443 through looked healthy, while everything between two devices in different places went through the server's relay, slow enough at times to drop a terminal or a shared screen. Both now say when the port doesn't answer and what to open.
 - Covee for Mac and iPhone show how they reach each device: its page says **Direct** or **Through the network's relay** once there is traffic to it, and a relayed device is marked **Relayed** in the list. Before, a device reached only through the relay looked like any other, so a slow or dropping terminal or shared screen gave no hint that the two devices had found no direct route to each other.
 
