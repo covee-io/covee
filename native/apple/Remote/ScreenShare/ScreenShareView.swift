@@ -21,7 +21,9 @@ struct ScreenShareView: View {
                 .ignoresSafeArea()
                 .opacity(session.phase == .connected ? 1 : 0.2)
             if session.phase != .connected {
-                panel
+                ScrollView { panel.frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 520)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(20)
                     .frame(maxWidth: 440)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -47,6 +49,7 @@ struct ScreenShareView: View {
         .navigationTitle(session.target.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
+        .tint(Color.coveeAccent)
         .onAppear { session.connect() }
         .onDisappear { session.disconnect() }
     }
@@ -55,34 +58,48 @@ struct ScreenShareView: View {
         VStack(alignment: .leading, spacing: 14) {
             switch session.phase {
             case .connecting:
-                HStack(spacing: 10) {
-                    ProgressView()
+                HStack(spacing: 12) {
+                    ProgressView().tint(Color.coveeAccent)
                     Text("Connecting to \(session.target.name)…")
+                        .font(.callout).foregroundStyle(Color.coveeMuted)
                 }
             case .needsCredentials(let needsUser):
-                Text(needsUser ? "Sign in to \(session.target.name)" : "Screen sharing password").font(.headline)
+                Text(needsUser ? "Sign in to \(session.target.name)" : "Screen sharing password")
+                    .font(.headline).foregroundStyle(Color.coveeInk)
                 Text(needsUser ? "Use an account on the device that may share its screen." : "The password set for screen sharing on the device.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .coveeDetail()
                 if needsUser {
-                    TextField("User name", text: $session.user)
+                    TextField("User name", text: $session.user,
+                              prompt: Text("User name").foregroundStyle(Color.coveeMuted))
                         .textFieldStyle(.roundedBorder)
+                        .foregroundStyle(Color.coveeInk)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .frame(minHeight: 44)
                 }
-                SecureField("Password", text: $password)
+                SecureField("Password", text: $password,
+                            prompt: Text("Password").foregroundStyle(Color.coveeMuted))
                     .textFieldStyle(.roundedBorder)
+                    .foregroundStyle(Color.coveeInk)
                     .onSubmit(signIn)
+                    .frame(minHeight: 44)
                 Toggle("Remember the password on this device", isOn: $session.remembersPassword)
-                Button("Sign in", action: signIn).buttonStyle(.borderedProminent)
+                Button("Sign in", action: signIn)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
             case .ended(let why):
-                Text("Not connected").font(.headline)
+                Text("Not connected").font(.headline).foregroundStyle(Color.coveeInk)
                 Text(why ?? "The screen sharing session ended.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
                 if session.target.isMac {
                     Text("On the Mac, Screen Sharing must be on: System Settings → General → Sharing.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .coveeNote()
                 }
-                Button("Connect again") { session.connect() }.buttonStyle(.borderedProminent)
+                Button("Connect again") { session.connect() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
             case .connected:
                 EmptyView()
             }

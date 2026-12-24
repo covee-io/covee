@@ -10,6 +10,10 @@ import UIKit
 final class ControlSession: ObservableObject {
     enum Phase: Equatable {
         case connecting
+        /// Waiting for a tap on the Mac's Allow button.
+        case waitingForApproval
+        /// Another device holds this screen; this phone may take it over.
+        case busy
         case needsPairingCode
         case connected
         case ended(String?)
@@ -28,6 +32,8 @@ final class ControlSession: ObservableObject {
     @Published private(set) var pointerPosition: CGPoint = .zero
     /// Whether the Mac supports app fit (Accessibility granted there).
     @Published private(set) var appFitAvailable = false
+    /// The Mac already has a controller; this session may take over.
+    @Published private(set) var macBusy = false
     /// Whether the Mac is currently streaming the frontmost app's window
     /// rather than the whole display.
     @Published private(set) var appFitActive = false
@@ -42,6 +48,11 @@ final class ControlSession: ObservableObject {
     private var pairingCode: String?
     private var authenticated = false
     private var askedForKeyFrame = false
+    /// A connection expecting a key from the Mac, not one typed here.
+    private var wantsApproval = false
+    private var approvalRequested = false
+    private var approvalTakeOver = false
+    private var heartbeat: Timer?
     private var dragging = false
     private var draggingButton = "left"
     private var scrollBegan = false
@@ -55,13 +66,16 @@ final class ControlSession: ObservableObject {
 
     // MARK: Connection
 
-    func connect(pairingCode code: String? = nil) {
+    func connect(pairingCode code: String? = nil, approval: Bool = false) {
         wire?.close()
         wire = nil
         authenticated = false
         askedForKeyFrame = false
+        macBusy = false
         pairingCode = code
-        phase = .connecting
+        wantsApproval = approval
+        approvalRequested = false
+        phase = approval ? .waitingForApproval : .connecting
         let parameters = NWParameters(tls: nil, tcp: ControlWire.tunedTCP())
         let connection = NWConnection(host: NWEndpoint.Host(target.address),
                                       port: NWEndpoint.Port(rawValue: ControlProtocol.port)!,
@@ -79,12 +93,41 @@ final class ControlSession: ObservableObject {
             Task { @MainActor in
                 guard let self, self.wire === wire else { return }
                 self.wire = nil
+                self.heartbeat?.invalidate()
+                self.heartbeat = nil
                 self.decoder?.invalidate()
                 self.phase = .ended(error?.localizedDescription ?? self.notice)
             }
         }
         self.wire = wire
         wire.start()
+        // Bytes flow while connected or while asking to pair: a dead radio
+        // shows up as silence on the Mac, instead of a session nobody ends.
+        // One timer per session: a reconnect must not stack another.
+        heartbeat?.invalidate()
+        let timer = Timer(timeInterval: ControlPolicy.heartbeatSeconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.wire?.send(ControlMessage.make("ping")) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        heartbeat = timer
+    }
+
+    /// Asks the Mac to let this phone in without typing the code. The
+    /// person at the Mac allows it; the key arrives on this connection.
+    func requestApproval(takeOver: Bool = false) {
+        approvalTakeOver = takeOver
+        connect(pairingCode: nil, approval: true)
+    }
+
+    /// Sends the request once the connection is up; hello is the Mac's
+    /// proof it is reading, so the request cannot race an unopened socket.
+    private func sendApprovalRequest() {
+        guard wantsApproval, !approvalRequested else { return }
+        approvalRequested = true
+        wire?.send(ControlMessage.make("requestPairing") {
+            $0.name = UIDevice.current.name
+            $0.takeOver = approvalTakeOver
+        })
     }
 
     /// Streams the frontmost app's window instead of the whole display, so
@@ -101,12 +144,31 @@ final class ControlSession: ObservableObject {
         fittedWindow = nil
         wire?.close()
         wire = nil
+        heartbeat?.invalidate()
+        heartbeat = nil
         decoder?.invalidate()
         phase = .ended(notice)
     }
 
-    func submit(pairingCode code: String) {
+    func submit(pairingCode code: String, takeOver: Bool = false) {
+        approvalTakeOver = takeOver
         connect(pairingCode: code)
+    }
+
+    /// Take the screen from the device using it now. The key is already
+    /// paired, so this re-presents it on the open connection with the
+    /// take-over flag rather than reconnecting.
+    func takeOver() {
+        guard let code = pairingCode, !code.isEmpty else {
+            requestApproval(takeOver: true)
+            return
+        }
+        phase = .connecting
+        notice = nil
+        wire?.send(ControlMessage.make("session") {
+            $0.key = code
+            $0.takeOver = true
+        })
     }
 
     private func received(_ message: ControlMessage) {
@@ -114,10 +176,28 @@ final class ControlSession: ObservableObject {
         case "hello":
             displays = message.displays ?? []
             appFitAvailable = message.appFitAvailable ?? false
+            macBusy = message.busy ?? false
             if let code = pairingCode, !code.isEmpty {
-                wire?.send(ControlMessage.make("session") { $0.key = code })
+                wire?.send(ControlMessage.make("session") {
+                    $0.key = code
+                    // The person tapped Take over; a valid key may displace
+                    // the controller already holding this screen.
+                    if approvalTakeOver { $0.takeOver = true; approvalTakeOver = false }
+                })
+            } else if wantsApproval {
+                sendApprovalRequest()
             } else {
                 phase = .needsPairingCode
+            }
+        case "pairingApproved":
+            // The person at the Mac said yes; the key arrives here and is
+            // used exactly like a typed one, and remembered for next time.
+            if let key = message.key {
+                wantsApproval = false
+                pairingCode = key
+                phase = .connecting
+                notice = nil
+                wire?.send(ControlMessage.make("session") { $0.key = key })
             }
         case "setFit":
             appFitActive = message.fit ?? false
@@ -153,7 +233,22 @@ final class ControlSession: ObservableObject {
                 cursorHotspot = CGPoint(x: message.hotspotX ?? 0, y: message.hotspotY ?? 0)
             }
         case "notice":
-            if message.authFailed == true {
+            if message.takenOver == true {
+                // Another device took the session: stop, don't retry.
+                notice = message.notice
+                wire?.close()
+                wire = nil
+                heartbeat?.invalidate()
+                heartbeat = nil
+                decoder?.invalidate()
+                phase = .ended(message.notice)
+            } else if message.sessionBusy == true {
+                // The key is valid but someone else is using the Mac. Offer
+                // to take over rather than leaving this phone connecting.
+                macBusy = true
+                notice = message.notice
+                phase = .busy
+            } else if message.authFailed == true {
                 notice = message.notice
                 wire?.close()
                 wire = nil

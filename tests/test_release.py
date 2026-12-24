@@ -1,5 +1,7 @@
 import io
 import json
+from datetime import datetime, timezone
+from xml.etree import ElementTree
 import subprocess
 import sys
 import tarfile
@@ -138,6 +140,9 @@ class PublishedTextTests(unittest.TestCase):
         self.assertIn('app "Covee.app"', cask)
         self.assertIn('depends_on macos: :sequoia', cask)
 
+    def test_the_cask_lets_covee_update_itself(self):
+        self.assertIn("auto_updates true", release.homebrew_cask("0.1.0", "covee-io/covee", {"Covee.dmg": "d" * 64}))
+
     def test_notes_warn_about_unsigned_mac_builds_only_when_unsigned(self):
         unsigned = release.release_notes("0.1.0", "c" * 40, "p" * 64, False, release.TARGETS)
         signed = release.release_notes("0.1.0", "c" * 40, "p" * 64, True, release.TARGETS)
@@ -146,6 +151,41 @@ class PublishedTextTests(unittest.TestCase):
         for name in SUMS:
             self.assertIn(name, signed)
         self.assertIn("Covee.dmg", signed)
+
+
+class AppcastTests(unittest.TestCase):
+    """The feed Sparkle reads. Sparkle compares sparkle:version with the running
+    CFBundleVersion, not the marketing version, so a wrong one there means an app
+    that never updates or updates forever."""
+
+    def feed(self, build="202612242233", version="0.2.1"):
+        return release.appcast(version, build, "covee-io/covee", release.update_archive_name(version),
+                               "s" * 87 + "=", 12345, "https://github.com/covee-io/covee/releases/tag/v" + version,
+                               datetime(2026, 12, 24, 22, 33, tzinfo=timezone.utc))
+
+    def test_the_item_describes_the_archive_sparkle_will_install(self):
+        root = ElementTree.fromstring(self.feed())
+        item = root.find("channel/item")
+        sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+        self.assertEqual(item.find(sparkle + "version").text, "202612242233")
+        self.assertEqual(item.find(sparkle + "shortVersionString").text, "0.2.1")
+        self.assertEqual(item.find(sparkle + "minimumSystemVersion").text, release.APP_MIN_MACOS)
+        enclosure = item.find("enclosure")
+        self.assertEqual(enclosure.get("url"),
+                         "https://github.com/covee-io/covee/releases/download/v0.2.1/Covee-0.2.1.zip")
+        self.assertEqual(enclosure.get("length"), "12345")
+        self.assertEqual(enclosure.get(sparkle + "edSignature"), "s" * 87 + "=")
+        self.assertEqual(enclosure.get("type"), "application/octet-stream")
+
+    def test_the_date_is_the_english_format_sparkle_parses(self):
+        item = ElementTree.fromstring(self.feed()).find("channel/item")
+        self.assertEqual(item.find("pubDate").text, "Thu, 24 Dec 2026 22:33:00 +0000")
+
+    def test_each_release_names_its_own_archive_so_a_signature_keeps_matching(self):
+        self.assertEqual(release.update_archive_name("0.2.1"), "Covee-0.2.1.zip")
+        self.assertIn("Covee-0.2.1.zip", self.feed())
+        self.assertNotIn("Covee-0.2.2.zip", self.feed())
+        self.assertNotIn("Covee.dmg", self.feed())
 
 
 class ReadyToPublishTests(unittest.TestCase):

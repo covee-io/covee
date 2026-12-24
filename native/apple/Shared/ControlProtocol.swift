@@ -52,7 +52,8 @@ enum ControlFrame {
 struct ControlMessage: Codable {
     let type: String
 
-    // hello (Mac → phone)
+    // hello (Mac → phone): whether a controller holds the session already.
+    var busy: Bool?
     var name: String?
     var displays: [ControlDisplay]?
     /// The phone may type text as Unicode; buttons and keys carry key codes.
@@ -62,11 +63,20 @@ struct ControlMessage: Codable {
 
     // session (phone → Mac): the pinned pairing key, as hex.
     var key: String?
+    /// Reading this screen while someone else already does, instead of being
+    /// turned away. The Mac still requires the pairing key; the current
+    /// controller is told it lost the session.
+    var takeOver: Bool?
 
     // notice (Mac → phone): something the user should read; authFailed marks
     // a rejected pairing so the phone asks for the code again.
     var notice: String?
     var authFailed: Bool?
+    /// Another controller took the session; this one stops without retrying.
+    var takenOver: Bool?
+    /// The key was right but someone else is steering: this phone may take
+    /// over, and the connection stays open so it can.
+    var sessionBusy: Bool?
 
     // selectDisplay (phone → Mac)
     var displayID: UInt32?
@@ -235,6 +245,28 @@ enum ControlPolicy {
     /// How long a receipt may stay silent before the sender asks for a key
     /// frame again instead of trusting the stream.
     static let receiptTimeoutSeconds = 2.0
+
+    /// A phone pings this often while it is viewing or waiting to pair, so a
+    /// half-open connection is noticed by silence rather than by nothing.
+    static let heartbeatSeconds = 5.0
+
+    /// Bytes must arrive at least this often. Twice the heartbeat leaves room
+    /// for a missed ping; past it the controller is gone, whatever TCP thinks.
+    static let controllerSilenceSeconds = 15.0
+
+    /// A connection that has not presented a valid pairing key must not hold
+    /// the session: a phone tapped Control by mistake, or a network scanner,
+    /// would otherwise keep the Mac "being controlled" until someone noticed.
+    static let pairingTimeoutSeconds = 30.0
+
+    /// A pending request to let a phone in without typing the code. Short:
+    /// the person is at the Mac, deciding now, or the request is stale.
+    static let pairingRequestSeconds = 60.0
+
+    /// Both ends pinging and the Mac waiting out a dead controller.
+    static func controllerIsSilent(seconds: Double) -> Bool {
+        seconds >= controllerSilenceSeconds
+    }
 
     /// The pixel canvas for a fitted window: the window at the
     /// display's own capture scale, shrunk proportionally when it exceeds

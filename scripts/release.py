@@ -18,7 +18,10 @@ build exports the current commit, never uncommitted files, into
 4. builds, notarizes and checks the Mac app with apple_release.py, and puts it
    in a disk image (Covee.dmg, the same name in every release so a
    download link can always point to the latest) that is signed with the Developer ID,
-   notarized and stapled, so it opens without a warning even offline;
+   notarized and stapled, so it opens without a warning even offline. The same
+   notarized app is also zipped (Covee-<version>.zip) and signed with Sparkle's
+   EdDSA key, and appcast.xml describes it: that is how an installed Covee
+   updates itself in place, without anyone downloading a disk image;
 5. writes the archives, each with LICENSE, NOTICE and THIRD_PARTY_LICENSES.txt
    (the license of every Go module compiled in), SHA256SUMS, release notes,
    Homebrew's formula (the CLI) and cask (the Mac app) and manifest.json into
@@ -32,6 +35,13 @@ Notarizing the CLI uses an App Store Connect API key kept in Parameter Store
 /covee/release/notary-key-id and /covee/release/notary-issuer beside it. The
 key is written to a private temporary file for the upload only and never
 printed.
+
+Signing updates uses /covee/release/sparkle-ed-private-key (SecureString) the
+same way. Its public half is SUPublicEDKey in native/apple/Config/macOS-App-Info.plist;
+the pair is made once with Sparkle's generate_keys and must never be replaced,
+or every installed Covee stops accepting updates. sign_update comes from
+Sparkle's own release, pinned to SPARKLE_VERSION, unpacked once into
+.cache/covee/sparkle/<version>/dist (see docs/release.md).
 
 publish tags the built commit v<version>, pushes the tag and creates a draft
 GitHub release with the files. Nobody sees it until it is published on GitHub.
@@ -66,6 +76,14 @@ TAP = "covee-io/homebrew-tap"
 HOMEPAGE = "https://covee.io"
 REGION = "us-east-1"
 NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER = "/covee/release/notary-key", "/covee/release/notary-key-id", "/covee/release/notary-issuer"
+# Sparkle signs each update with this key; the app carries only the public half
+# (SUPublicEDKey in macOS-App-Info.plist). Losing it strands every installed Mac,
+# so it also lives in the Mac's keychain, under this Parameter Store name.
+SPARKLE_KEY = "/covee/release/sparkle-ed-private-key"
+SPARKLE_VERSION = "2.11.1"
+# The lowest macOS the app runs on, so the feed never offers an update to a Mac
+# that cannot run it (MACOSX_DEPLOYMENT_TARGET in native/apple/project.yml).
+APP_MIN_MACOS = "15.0"
 VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.]+)?$")
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|PATENTS)(-[A-Za-z0-9.-]+|\.(txt|md|rst))?$", re.IGNORECASE)
 MODULE_LIST = "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}{{.Replace.Dir}}{{else}}{{.Dir}}{{end}}{{end}}{{end}}"
@@ -230,6 +248,75 @@ def cli_archive_name(version, target):
     return f"covee_{version}_{goos}_{goarch}.tar.gz"
 
 
+def update_archive_name(version):
+    """The zip Sparkle installs the Mac app from. Unlike the disk image it is
+    named per version: the appcast points at one exact build forever, so a
+    download can be checked against the signature recorded for it."""
+    return f"Covee-{version}.zip"
+
+
+def appcast(version, build, repo, archive, signature, length, notes_url, published):
+    """The feed Sparkle reads, for the newest release. It is published as the
+    release's appcast.xml, so releases/latest/download/appcast.xml always
+    describes the newest app without the address ever changing.
+
+    One item only: the newest release replaces the one before it, and an app
+    older than this one still updates straight to it."""
+    date = published.strftime("%a, %d %b %Y %H:%M:%S +0000")
+    url = f"https://github.com/{repo}/releases/download/v{version}/{archive}"
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">\n'
+        "    <channel>\n"
+        "        <title>Covee</title>\n"
+        f"        <link>https://github.com/{repo}/releases</link>\n"
+        "        <description>Updates for Covee for Mac.</description>\n"
+        "        <language>en</language>\n"
+        "        <item>\n"
+        f"            <title>Covee {version}</title>\n"
+        f"            <sparkle:version>{build}</sparkle:version>\n"
+        f"            <sparkle:shortVersionString>{version}</sparkle:shortVersionString>\n"
+        f"            <sparkle:minimumSystemVersion>{APP_MIN_MACOS}</sparkle:minimumSystemVersion>\n"
+        f"            <sparkle:releaseNotesLink>{notes_url}</sparkle:releaseNotesLink>\n"
+        f"            <pubDate>{date}</pubDate>\n"
+        f'            <enclosure url="{url}" length="{length}" type="application/octet-stream"'
+        f' sparkle:edSignature="{signature}" />\n'
+        "        </item>\n"
+        "    </channel>\n"
+        "</rss>\n"
+    )
+
+
+def sparkle_tools():
+    """Where sign_update lives: Sparkle's own release, pinned to the same version
+    the app links, unpacked under .cache once. It is never taken from PATH, and
+    the key is always passed explicitly rather than read from the keychain."""
+    folder = WORK.parent / "sparkle" / SPARKLE_VERSION
+    binary = folder / "dist/bin/sign_update"
+    if not binary.is_file():
+        raise ReleaseError(f"Sparkle {SPARKLE_VERSION} is not unpacked at {folder}; "
+                           f"download Sparkle-for-Swift-Package-Manager.zip from "
+                           f"https://github.com/sparkle-project/Sparkle/releases/tag/{SPARKLE_VERSION} "
+                           f"and unpack it there with `ditto -x -k`")
+    return binary
+
+
+def sign_update(build, archive):
+    """The EdDSA signature Sparkle checks before it installs anything, made with
+    the private key from Parameter Store in a private temporary file."""
+    tool = sparkle_tools()
+    with tempfile.TemporaryDirectory(prefix="covee-sparkle-") as private:
+        key = Path(private) / "ed-private.key"
+        descriptor = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(ssm_value(SPARKLE_KEY, True) + "\n")
+        text = build.run("sign-update", [str(tool), "--ed-key-file", str(key), "-p", str(archive)], cwd=ROOT)
+    signature = text.strip().splitlines()[-1].strip() if text.strip() else ""
+    if len(signature) != 88 or not signature.endswith("="):
+        raise ReleaseError(f"sign_update did not return an EdDSA signature: {text[-300:]!r}")
+    return signature
+
+
 def developer_id(identities, team=TEAM):
     """The SHA-1 and name of the team's Developer ID Application identity in `security find-identity` output."""
     match = re.search(r"\b([0-9A-F]{40})\s+\"(Developer ID Application: [^\"]+ \(" + re.escape(team) + r"\))\"", identities)
@@ -333,7 +420,9 @@ def release_notes(version, commit, payload, signed, cli_targets):
     lines = [f"Covee {version}", "",
              "**covee**, the command that builds and runs your own network:"]
     lines += [f"- {systems[t]}: `{cli_archive_name(version, t)}`" for t in cli_targets]
-    lines += ["", f"**Covee for Mac**: `{dmg_name(version)}` (Apple silicon, macOS 15 or later). Open it and drag Covee to Applications, or `brew install --cask covee-io/tap/covee`.", "",
+    lines += ["", f"**Covee for Mac**: `{dmg_name(version)}` (Apple silicon, macOS 15 or later). Open it and drag Covee to Applications, or `brew install --cask covee-io/tap/covee`.",
+              "An installed Covee updates itself: choose Check for Updates… and it installs the new version over itself. "
+              f"`{update_archive_name(version)}` and `appcast.xml` are what it downloads; you do not need them to install it.", "",
               "Known limits:",
               "- Network servers must run Ubuntu 24.04 on amd64.",
               "- The iPhone app is in TestFlight, not yet in the App Store; Tailscale's iPhone app can join a Covee network meanwhile.",
@@ -391,6 +480,8 @@ def homebrew_cask(version, repo, sums):
         '  depends_on arch: :arm64\n'
         '  depends_on macos: :sequoia\n\n'
         '  app "Covee.app"\n\n'
+        '  # Covee updates itself in place (Sparkle); Homebrew leaves it alone.\n'
+        '  auto_updates true\n\n'
         '  uninstall quit: "io.covee.macos"\n\n'
         '  zap trash: [\n'
         '    "~/Library/Containers/io.covee.macos",\n'
@@ -473,8 +564,20 @@ def build(args):
             image = folder.parent / dmg_name(version)
             disk_image(rel, folder, version, identity, image)
             files[image.name] = image.read_bytes()
+            # What Sparkle installs: the same notarized app, zipped so its
+            # signature, extended attributes and the extension's code are kept.
+            archive = folder.parent / update_archive_name(version)
+            rel.run("update-zip", ["ditto", "-c", "-k", "--keepParent", "--sequesterRsrc",
+                                   str(folder / "Covee.app"), str(archive)], cwd=ROOT)
+            signature = sign_update(rel, archive)
+            data = archive.read_bytes()
+            files[archive.name] = data
+            files["appcast.xml"] = appcast(version, receipt["build"], args.repo, archive.name, signature, len(data),
+                                           f"https://github.com/{args.repo}/releases/tag/v{version}",
+                                           datetime.now(timezone.utc)).encode("utf-8")
             rel.manifest["macApp"] = {"build": receipt["build"], "appExecutableSHA256": receipt["appExecutableSHA256"],
-                                      "extensionExecutableSHA256": receipt["extensionExecutableSHA256"]}
+                                      "extensionExecutableSHA256": receipt["extensionExecutableSHA256"],
+                                      "updateSignature": signature}
         sums = {name: sha256(data) for name, data in files.items()}
         for name, data in files.items():
             (out / name).write_bytes(data)

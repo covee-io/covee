@@ -8,8 +8,9 @@ import Security
 /// The Mac side of a control session: it listens on the network, and once a
 /// phone presents the pairing key it captures the selected display, sends the
 /// frames with the newest-wins gate, and turns the phone's input into system
-/// events. One controller at a time; a second phone is turned away with a
-/// notice.
+/// events. One controller at a time; a valid pairing takes over and tells the
+/// other phone. Connections wait as candidates until they pair — a probe or
+/// an abandoned attempt never becomes "being controlled".
 ///
 /// The pairing key is 32 random bytes in this Mac's Keychain, shown in
 /// Settings so the user can type it into the phone once. The encrypted
@@ -31,6 +32,10 @@ final class ControlHost: ObservableObject {
     @Published private(set) var state: State = .off
     @Published private(set) var notice: String?
     @Published private(set) var pairingCode: String = ""
+    /// A phone asking to be let in without the code; the person at the Mac
+    /// allows or denies it. Nil when nobody is asking.
+    @Published private(set) var pairingRequest: String?
+    private var pairingRequestedAt: TimeInterval = 0
     /// App fit: stream only the frontmost app's window. The phone
     /// turns it on; the Mac follows the front app until it is turned off.
     @Published private(set) var appFit = false
@@ -39,6 +44,10 @@ final class ControlHost: ObservableObject {
 
     private var listener: NWListener?
     private var wire: ControlWire?
+    /// A connection that has said hello but not yet paired. It holds no
+    /// session; the watchdog gives it a deadline.
+    private var candidate: ControlWire?
+    private var candidateSince: TimeInterval = 0
     private var capture: ControlCaptureSession?
     private var cursors: ControlCursorStream?
     private var injector: ControlInputInjector?
@@ -115,6 +124,9 @@ final class ControlHost: ObservableObject {
 
     func stop() {
         endSession(reason: nil)
+        candidate?.close()
+        candidate = nil
+        pairingRequest = nil
         listener?.cancel()
         listener = nil
         watchdog?.invalidate()
@@ -122,12 +134,36 @@ final class ControlHost: ObservableObject {
         state = .off
     }
 
-    /// A new code turns away anyone using the old one.
+    /// The person at the Mac lets the asking phone in: it receives the key
+    /// on its own connection and pairs with it, like a typed code.
+    func allowPairing() {
+        guard pairingRequest != nil, let candidate else { return }
+        pairingRequest = nil
+        let key = loadOrCreateKey()
+        pairingCode = key.controlHex
+        candidate.send(ControlMessage.make("pairingApproved") { $0.key = key.controlHex })
+    }
+
+    func denyPairing() {
+        guard pairingRequest != nil else { return }
+        pairingRequest = nil
+        candidate?.send(ControlMessage.make("notice") {
+            $0.notice = "The request was declined on the Mac."
+        })
+        candidate?.close()
+    }
+
+    /// A new code turns away anyone using the old one — including a phone
+    /// still waiting for approval, which asked under the old code.
     func regeneratePairingCode() {
         let key = Self.randomKey()
         ControlKeychain.save(key, service: Self.keychainService, account: Self.keychainAccount)
         pairingCode = key.controlHex
         endSession(reason: "The pairing code changed on the Mac.")
+        // The pending request was made under the old code; it is void.
+        candidate?.close()
+        candidate = nil
+        pairingRequest = nil
     }
 
     func copyPairingCode() {
@@ -154,34 +190,28 @@ final class ControlHost: ObservableObject {
     // MARK: Connections
 
     private func accepted(_ connection: NWConnection) {
-        guard wire == nil else {
-            let busy = ControlWire(connection)
-            busy.onClosed = { _ in }
-            busy.start()
-            busy.send(ControlMessage.make("notice") {
-                $0.notice = "This Mac is already being controlled."
-            })
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1) { busy.close() }
-            return
-        }
-        let wire = ControlWire(connection)
-        wire.onMessage = { [weak self] message in
+        // A candidate holds no session: only a valid pairing promotes it.
+        // The newest arrival replaces a candidate still waiting to pair.
+        candidate?.close()
+        let candidate = ControlWire(connection)
+        self.candidate = candidate
+        candidateSince = ProcessInfo.processInfo.systemUptime
+        candidate.onMessage = { [weak self] message in
             Task { @MainActor in
-                // Late messages from a previous controller must not steer
-                // this one's session.
-                guard let self, self.wire === wire else { return }
-                self.received(message)
+                guard let self, self.candidate === candidate else { return }
+                self.received(message, from: candidate)
             }
         }
-        wire.onClosed = { [weak self] error in
+        candidate.onClosed = { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.wire === wire else { return }
-                self.endSession(reason: error?.localizedDescription ?? "The controller disconnected.")
+                guard let self, self.candidate === candidate else { return }
+                self.candidate = nil
+                self.pairingRequest = nil
             }
         }
-        self.wire = wire
-        wire.start()
-        wire.send(ControlMessage.make("hello") {
+        candidate.start()
+        candidate.send(ControlMessage.make("hello") {
+            $0.busy = self.authenticated
             $0.name = Host.current().localizedName ?? "Mac"
             $0.displays = Self.displays()
             $0.unicodeTextAvailable = true
@@ -190,19 +220,66 @@ final class ControlHost: ObservableObject {
         })
     }
 
-    private func received(_ message: ControlMessage) {
+    /// The paired connection becomes the controller, with the session
+    /// callbacks the old controller had.
+    private func adopt(_ adopted: ControlWire) {
+        wire = adopted
+        adopted.onMessage = { [weak self] message in
+            Task { @MainActor in
+                // Late messages from a previous controller must not steer
+                // this one's session.
+                guard let self, self.wire === adopted else { return }
+                self.received(message, from: adopted)
+            }
+        }
+        adopted.onClosed = { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.wire === adopted else { return }
+                self.endSession(reason: error?.localizedDescription ?? "The controller disconnected.")
+            }
+        }
+    }
+
+    private func received(_ message: ControlMessage, from source: ControlWire) {
         switch message.type {
         case "session":
+            guard let candidate else { return }
             guard let hex = message.key, let key = Data(controlHex: hex),
                   key.count == ControlProtocol.pairingLength,
                   key == ControlKeychain.read(service: Self.keychainService, account: Self.keychainAccount) else {
-                wire?.send(ControlMessage.make("notice") {
+                candidate.send(ControlMessage.make("notice") {
                     $0.notice = "That pairing code didn't match."
                     $0.authFailed = true
                 })
                 return
             }
+            // A valid key is full authority over this screen. Displacing a
+            // controller already using it takes an explicit request, so a
+            // second paired phone cannot cut in by simply opening the page.
+            if authenticated, message.takeOver != true {
+                candidate.send(ControlMessage.make("notice") {
+                    $0.notice = "This Mac is already being controlled. Take over to use it from here."
+                    $0.sessionBusy = true
+                })
+                return
+            }
+            pairingRequest = nil
+            if authenticated {
+                wire?.send(ControlMessage.make("notice") {
+                    $0.notice = "Another device started controlling this Mac."
+                    $0.takenOver = true
+                })
+            }
+            endSession(reason: nil)
+            self.candidate = nil
+            adopt(candidate)
             beginSession()
+        case "requestPairing":
+            pairingRequest = message.name ?? "An iPhone or iPad"
+            pairingRequestedAt = ProcessInfo.processInfo.systemUptime
+            candidate?.send(ControlMessage.make("notice") {
+                $0.notice = "Waiting for you to allow this on the Mac."
+            })
         case "selectDisplay":
             guard authenticated, let id = message.displayID else { return }
             selectDisplay(displayID: id)
@@ -219,7 +296,10 @@ final class ControlHost: ObservableObject {
             guard authenticated else { return }
             handleInput(message)
         case "ping":
-            wire?.send(ControlMessage.make("pong"))
+            // Answer whoever asked: during a takeover the candidate and the
+            // controller are both connected, and neither should hear the
+            // other's traffic.
+            source.send(ControlMessage.make("pong"))
         default:
             break
         }
@@ -611,8 +691,31 @@ final class ControlHost: ObservableObject {
     }
 
     private func watchdogTick() {
-        guard authenticated, let capture else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        // A candidate that never pairs — a scanner, a mistaken tap, a phone
+        // that gave up — must not linger, and an asking phone gets its minute.
+        if let candidate {
+            let asking = pairingRequest != nil
+            let since = asking ? pairingRequestedAt : candidateSince
+            let limit = asking ? ControlPolicy.pairingRequestSeconds : ControlPolicy.pairingTimeoutSeconds
+            if now - since >= limit {
+                if asking {
+                    candidate.send(ControlMessage.make("notice") {
+                        $0.notice = "The request timed out on the Mac."
+                    })
+                }
+                candidate.close()
+                self.candidate = nil
+                pairingRequest = nil
+            }
+        }
+        guard authenticated, let wire, let capture else { return }
+        // A phone whose radio died mid-session sends no FIN; TCP keepalive
+        // can take minutes to notice. Its silence is the signal.
+        if ControlPolicy.controllerIsSilent(seconds: wire.secondsSinceRead) {
+            endSession(reason: "The phone stopped responding.")
+            return
+        }
         if capture.encoderStalled(now: now) {
             capture.resetEncoder()
         }

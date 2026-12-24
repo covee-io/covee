@@ -61,7 +61,11 @@ struct DeviceDetailView: View {
         let path = peer.online ? peer.currentPath ?? lastPath : nil
         return Form {
             Section {
-                LabeledContent("Status", value: peer.online ? "Online" : "Offline")
+                LabeledContent("Status") {
+                    CoveePill(text: peer.online ? "Online" : "Offline",
+                              symbol: peer.online ? "circle.fill" : "circle",
+                              color: peer.online ? .coveeSuccess : .coveeMuted)
+                }
                 if let path { LabeledContent("Connection", value: path.label) }
                 if let os = peer.os, !os.isEmpty { LabeledContent("System", value: os) }
                 LabeledContent("Name") { Text(peer.name).textSelection(.enabled) }
@@ -82,32 +86,42 @@ struct DeviceDetailView: View {
             if target.canBeReached {
                 Section("Connect") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Button { openTerminal(target) } label: { Label("Open terminal", systemImage: "terminal") }
-                            .disabled(!peer.online)
-                        Text(sshCaption(target)).font(.caption).foregroundStyle(.secondary)
+                        Button { openTerminal(target) } label: {
+                            Label("Open terminal", systemImage: "terminal").foregroundStyle(Color.coveeAccent)
+                        }
+                        .disabled(!peer.online)
+                        .coveeTouchTarget()
+                        Text(sshCaption(target)).coveeNote()
                     }
                     #if os(iOS)
                     if target.isMac {
                         VStack(alignment: .leading, spacing: 4) {
-                            Button { controlMac(target) } label: { Label("Control Mac", systemImage: "iphone") }
-                                .disabled(!peer.online)
-                            Text(controlCaption(target)).font(.caption).foregroundStyle(.secondary)
+                            Button { controlMac(target) } label: {
+                                Label("Control Mac", systemImage: "iphone").foregroundStyle(Color.coveeAccent)
+                            }
+                            .disabled(!peer.online)
+                            .coveeTouchTarget()
+                            Text(controlCaption(target)).coveeNote()
                         }
                     }
                     #endif
                     VStack(alignment: .leading, spacing: 4) {
-                        Button { shareScreen(target) } label: { Label("Share screen", systemImage: "display") }
-                            .disabled(!peer.online)
-                        Text(screenCaption(target)).font(.caption).foregroundStyle(.secondary)
+                        Button { shareScreen(target) } label: {
+                            Label("Share screen", systemImage: "display").foregroundStyle(Color.coveeAccent)
+                        }
+                        .disabled(!peer.online)
+                        .coveeTouchTarget()
+                        Text(screenCaption(target)).coveeNote()
                     }
                 }
             } else {
                 Section {
-                    Text("An iPhone or iPad can't be reached with a terminal or screen sharing.").foregroundStyle(.secondary)
+                    Text("An iPhone or iPad can't be reached with a terminal or screen sharing.").foregroundStyle(Color.coveeMuted)
                 }
             }
         }
         .formStyle(.grouped)
+        .tint(Color.coveeAccent)
         .navigationTitle(peer.displayName)
     }
 

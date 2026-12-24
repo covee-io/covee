@@ -15,4 +15,12 @@
     <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSystemExtensionUsageDescription</key><string>Covee uses a network extension to connect this Mac to your encrypted network.</string>
+    <!-- Sparkle: the appcast asset of the newest release, and the EdDSA key that
+         signs it. Checking is off until the person turns it on in Settings, so
+         Covee still only talks to GitHub when it is asked to. -->
+    <key>SUFeedURL</key><string>https://github.com/covee-io/covee/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>JVFTLamndwbGnQ3+v9MVn7bktVsKKL0w7CTgzxtOW8A=</string>
+    <key>SUEnableAutomaticChecks</key><false/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUAutomaticallyUpdate</key><false/>
 </dict></plist>

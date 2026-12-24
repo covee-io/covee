@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-24)
+
+- Pairing a phone with a Mac is now one tap: on the phone, **Ask the Mac** lets the Mac offer an **Allow** button in its Settings, and that's the whole exchange — the keys travel over the network and are remembered on both devices. The pairing code can still be typed instead, for when no one is at the Mac. Only the Mac's owner can allow it, so the tap carries the same authority the code did.
+- Fixed **This Mac is already being controlled** appearing when nobody was controlling it. A connection that opened but never finished pairing (an abandoned attempt, or a device scanning the network) held the Mac's one control slot until the app was restarted; now a connection only takes the slot once it has paired. A real takeover asks first — the phone in use gets a clear notice and stops.
+- A control session ends by itself when the phone really goes away. Before, a phone that lost Wi-Fi or slept kept the Mac's control slot open for minutes while the connection lingered in the system; Covee now watches for its heartbeats and lets go within seconds, so the Mac is yours again and another phone can take over.
+- When a second phone wants to control a Mac that is already being controlled, it now offers **Take over** instead of only a notice. The other phone is told the session moved.
+- **Covee for Mac updates itself.** **Check for Updates…** now downloads the new version, checks the project's signature, installs it over the app and starts it — no disk image to open, nothing to drag into Applications, and your networks and pairings stay as they were. It works whether you installed Covee from the disk image or with Homebrew. **Settings → Updates** shows the running version and has **Check for updates automatically**, off until you turn it on; when it is on, Covee looks once a day and asks before installing. Install 0.2.1 by hand once — 0.2.0 and earlier could only point you at the download — and every version after it arrives in place.
+- The Mac and iPhone apps have been redrawn: the indigo of covee.io instead of the default system blue, one card style for every section, status that reads as a statement rather than a form, and a Settings page you can scan. On iPhone the pairing code no longer runs off the screen, the Mac's **Allow** button is the first thing you see when a phone asks, and the control panels fit a short screen with buttons big enough to hit.
+
 ## 0.2.0 (2026-12-24)
 
 - Mac streaming is new in this version: 0.1.6's **Share this Mac** viewer is replaced by the control session below. Share the Mac again from Settings and pair the phone once more; the old pairing code no longer works.

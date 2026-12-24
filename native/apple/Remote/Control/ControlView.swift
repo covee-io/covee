@@ -22,7 +22,9 @@ struct ControlView: View {
                 .ignoresSafeArea()
                 .opacity(session.phase == .connected ? 1 : 0.2)
             if session.phase != .connected {
-                panel
+                ScrollView { panel.frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 520)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(20)
                     .frame(maxWidth: 440)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -61,47 +63,109 @@ struct ControlView: View {
         .navigationTitle(session.appFitActive ? (session.fittedWindow ?? session.target.name) : session.target.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
+        .tint(Color.coveeAccent)
         .onAppear {
             if let saved = ControlPairingCodes.read(for: session.target.id) {
                 session.connect(pairingCode: saved)
             } else {
-                session.connect()
+                // No code yet: ask the Mac to allow this phone rather than
+                // starting with a text field for 64 hex characters.
+                session.requestApproval()
             }
         }
         .onDisappear { session.disconnect() }
     }
 
     @ViewBuilder private var panel: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             switch session.phase {
             case .connecting:
-                HStack(spacing: 10) {
-                    ProgressView()
+                HStack(spacing: 12) {
+                    ProgressView().tint(Color.coveeAccent)
                     Text("Connecting to \(session.target.name)…")
+                        .font(.callout).foregroundStyle(Color.coveeMuted)
                 }
+            case .busy:
+                Label {
+                    Text("Control \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
+                } icon: {
+                    Image(systemName: "iphone.gen3").foregroundStyle(Color.coveeAccent)
+                }
+                Text("Another device is controlling this Mac. Take over to move the session here; the other device will let go.")
+                    .coveeDetail()
+                Button("Take over") { session.takeOver() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
+                Button("Cancel") { session.disconnect(); close() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
+            case .waitingForApproval:
+                Label {
+                    Text("Control \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
+                } icon: {
+                    Image(systemName: "iphone.gen3.radiowaves.left.and.right").foregroundStyle(Color.coveeAccent)
+                }
+                HStack(spacing: 12) {
+                    ProgressView().tint(Color.coveeAccent)
+                    Text("On the Mac, open Covee → Settings and tap Allow.")
+                        .coveeDetail()
+                }
+                Button("Ask again") { session.requestApproval(takeOver: session.macBusy) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
             case .needsPairingCode:
-                Text("Control \(session.target.name)").font(.headline)
-                Text("On the Mac, open Covee → Settings and turn on “Let my iPhone control this Mac”, then type the pairing code shown there.")
-                    .font(.callout).foregroundStyle(.secondary)
-                TextField("Pairing code", text: $code)
+                Label {
+                    Text("Control \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
+                } icon: {
+                    Image(systemName: "iphone.gen3").foregroundStyle(Color.coveeAccent)
+                }
+                Text("You are on the same network, so this Mac only needs to know it's you. Ask it, and tap Allow on the Mac — no code to type.")
+                    .coveeDetail()
+                Button(session.macBusy ? "Ask to take over" : "Ask the Mac") {
+                    session.requestApproval(takeOver: session.macBusy)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .coveeTouchTarget()
+                Divider()
+                Text("Or type the pairing code from Covee → Settings on the Mac.")
+                    .coveeNote()
+                TextField("Pairing code", text: $code,
+                          prompt: Text("Pairing code").foregroundStyle(Color.coveeMuted))
                     .textFieldStyle(.roundedBorder)
+                    .foregroundStyle(Color.coveeInk)
+                    .font(.system(.body, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onSubmit(pair)
-                Button("Pair", action: pair).buttonStyle(.borderedProminent)
+                    .frame(minHeight: 44)
+                Button("Pair", action: pair)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
+                if session.macBusy {
+                    Text("This Mac is already being controlled. Pairing asks you to take over.")
+                        .coveeNote()
+                }
             case .ended(let why):
-                Text("Not connected").font(.headline)
+                Text("Not connected").font(.headline).foregroundStyle(Color.coveeInk)
                 Text(why ?? "The control session ended.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
                 Text("On the Mac, “Let my iPhone control this Mac” must be on in Covee's Settings.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .coveeNote()
                 Button("Connect again") {
                     if let saved = ControlPairingCodes.read(for: session.target.id) {
                         session.connect(pairingCode: saved)
                     } else {
-                        session.connect()
+                        session.requestApproval()
                     }
-                }.buttonStyle(.borderedProminent)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .coveeTouchTarget()
             case .connected:
                 EmptyView()
             }

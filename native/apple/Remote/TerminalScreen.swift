@@ -17,7 +17,9 @@ struct TerminalScreen: View {
                 .opacity(session.phase == .connected ? 1 : 0.25)
                 .ignoresSafeArea(.container, edges: .bottom)
             if session.phase != .connected {
-                panel
+                ScrollView { panel.frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 520)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(20)
                     .frame(maxWidth: 460)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -46,6 +48,7 @@ struct TerminalScreen: View {
             }
         }
         .navigationTitle(session.title)
+        .tint(Color.coveeAccent)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -55,54 +58,73 @@ struct TerminalScreen: View {
         VStack(alignment: .leading, spacing: 14) {
             switch session.phase {
             case .needsUser:
-                Text("Sign in to \(session.target.name)").font(.headline)
+                Text("Sign in to \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
                 Text(session.target.hasNetworkSSH
                      ? "This device lets you in with your network identity: no key or password."
                      : "The user to sign in as on the device.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .coveeDetail()
                 TextField("User name", text: $session.user)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
+                    .frame(minHeight: 44)
                     #endif
                     .focused($focused, equals: .user)
                     .onSubmit { session.start() }
                 Button("Connect") { session.start() }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
             case .connecting(let what):
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text(what)
+                HStack(spacing: 12) {
+                    ProgressView().tint(Color.coveeAccent)
+                    Text(what).font(.callout).foregroundStyle(Color.coveeMuted)
                 }
             case .trustHostKey(let fingerprint):
-                Text("First connection to \(session.target.name)").font(.headline)
+                Text("First connection to \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
                 Text("Covee has not seen this device's SSH identity before. Trust it if it belongs to the device; Covee warns you if it ever changes.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text(fingerprint).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                HStack {
-                    Button("Trust and connect") { session.answerTrust(true) }.buttonStyle(.borderedProminent)
+                    .coveeDetail()
+                Text(fingerprint)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.coveePaper, in: RoundedRectangle(cornerRadius: CoveeTheme.innerRadius))
+                    .overlay(RoundedRectangle(cornerRadius: CoveeTheme.innerRadius).strokeBorder(Color.coveeRule, lineWidth: 1))
+                HStack(spacing: 10) {
+                    Button("Trust and connect") { session.answerTrust(true) }
+                        .buttonStyle(.borderedProminent).controlSize(.large).coveeTouchTarget()
                     Button("Cancel") { session.answerTrust(false) }
+                        .buttonStyle(.bordered).controlSize(.large).coveeTouchTarget()
                 }
             case .needsPassword:
-                Text("Password for \(session.user)").font(.headline)
+                Text("Password for \(session.user)").font(.headline).foregroundStyle(Color.coveeInk)
                 Text("\(session.target.name) did not accept Covee's key yet. Sign in with the password once, and Covee offers to install its key so you won't need it again.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .coveeDetail()
                 SecureField("Password", text: $password)
                     .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #endif
                     .focused($focused, equals: .password)
                     .onSubmit(signInWithPassword)
-                HStack {
-                    Button("Sign in", action: signInWithPassword).buttonStyle(.borderedProminent)
+                HStack(spacing: 10) {
+                    Button("Sign in", action: signInWithPassword)
+                        .buttonStyle(.borderedProminent).controlSize(.large).coveeTouchTarget()
                     Button("Change user") { session.close(); session.user = ""; session.start() }
+                        .buttonStyle(.bordered).controlSize(.large).coveeTouchTarget()
                 }
             case .ended(let why):
-                Text(why == nil ? "The session ended." : "Not connected").font(.headline)
-                if let why { Text(why).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                HStack {
-                    Button("Connect again") { session.start() }.buttonStyle(.borderedProminent)
+                Text(why == nil ? "The session ended." : "Not connected").font(.headline).foregroundStyle(Color.coveeInk)
+                if let why { Text(why).font(.callout).foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true) }
+                HStack(spacing: 10) {
+                    Button("Connect again") { session.start() }
+                        .buttonStyle(.borderedProminent).controlSize(.large).coveeTouchTarget()
                     if session.hostKeyChanged {
                         Button("Forget the old identity") { session.forgetHostKeyAndReconnect() }
+                            .buttonStyle(.bordered).controlSize(.large).coveeTouchTarget()
                     }
                 }
             case .connected:

@@ -11,8 +11,16 @@ final class ControlWire {
     private let queue = DispatchQueue(label: "io.covee.control.wire", qos: .userInteractive)
     private var buffer = Data()
     private var receiveInFlight = false
+    private var lastReadAt = ProcessInfo.processInfo.systemUptime
     var onMessage: ((ControlMessage) -> Void)?
     var onClosed: ((Error?) -> Void)?
+
+    /// Seconds since bytes last arrived. A controller whose connection went
+    /// silent — a dead radio the keepalives haven't noticed yet — is noticed
+    /// by the age of its silence, not by an error that may never come.
+    var secondsSinceRead: TimeInterval {
+        ProcessInfo.processInfo.systemUptime - lastReadAt
+    }
 
     init(_ connection: NWConnection) {
         self.connection = connection
@@ -76,7 +84,10 @@ final class ControlWire {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             self.receiveInFlight = false
-            if let data, !data.isEmpty { self.buffer.append(data) }
+            if let data, !data.isEmpty {
+                self.buffer.append(data)
+                self.lastReadAt = ProcessInfo.processInfo.systemUptime
+            }
             do {
                 while let payload = try ControlFrame.next(buffer: &self.buffer) {
                     let message = try ControlMessage.decode(payload)

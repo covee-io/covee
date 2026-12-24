@@ -20,7 +20,11 @@ While a Mac is connected to several networks (up to eight):
 
 Covee also lives in the menu bar. From there you can disconnect, see the other devices and copy their addresses, choose an exit node, and turn the network gateway's routes on or off (**Use the network's gateway**). Covee is in the Dock only while one of its windows is open. Closing or quitting Covee leaves the Mac connected, and if the connection stops for any other reason, it starts again by itself; choose **Disconnect** to leave the network. Requires macOS 15 or later on Apple silicon.
 
-To see whether a newer Covee is out, choose **Check for Updates…** in the Covee menu or the menu bar. It offers the new disk image and its release notes; if you installed Covee with Homebrew, run `brew upgrade --cask covee` instead.
+Covee updates itself. Choose **Check for Updates…** in the Covee menu or the menu bar: it reads the release notes, and if a newer Covee is out it downloads it, checks the project's signature, installs it over the app and starts the new version. Nothing to download or drag into Applications, and it works whether you installed Covee from the disk image or with Homebrew.
+
+This starts with 0.2.1: install that one by hand, as above, if you are on 0.2.0 or earlier. Versions before it could only show you the download page.
+
+Under **Settings → Updates**, **Check for updates automatically** looks once a day and tells you when a new version is ready; it is off until you turn it on. Installing is always your choice.
 
 ## iPhone
 

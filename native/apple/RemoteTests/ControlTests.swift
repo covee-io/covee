@@ -297,6 +297,115 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(off.name, "Terminal — ssh")
     }
 
+    // MARK: Session admission
+
+    /// A controller is dropped on silence, not on a TCP error that a dead
+    /// radio may never deliver. Three missed pings is the boundary.
+    func testControllerSilenceIsMeasuredInMissedHeartbeats() {
+        let limit = ControlPolicy.controllerSilenceSeconds
+        XCTAssertGreaterThanOrEqual(limit, ControlPolicy.heartbeatSeconds * 3)
+        XCTAssertFalse(ControlPolicy.controllerIsSilent(seconds: ControlPolicy.heartbeatSeconds))
+        // Two missed pings must not be enough to end a live session.
+        XCTAssertFalse(ControlPolicy.controllerIsSilent(seconds: limit - 0.001))
+        XCTAssertTrue(ControlPolicy.controllerIsSilent(seconds: limit))
+        XCTAssertTrue(ControlPolicy.controllerIsSilent(seconds: limit * 10))
+        // An unpaired connection gets longer than a working session needs,
+        // and typing a code by hand has to fit inside it.
+        XCTAssertGreaterThan(ControlPolicy.pairingTimeoutSeconds, limit)
+        XCTAssertGreaterThan(ControlPolicy.pairingRequestSeconds, ControlPolicy.pairingTimeoutSeconds)
+    }
+
+    /// The fields that decide admission survive the framing, and an absent
+    /// flag stays absent — an old peer's message must not read as a claim.
+    func testAdmissionFlagsSurviveTheFraming() throws {
+        let key = String(repeating: "ab", count: ControlProtocol.pairingLength)
+        func roundTrip(_ message: ControlMessage) throws -> ControlMessage {
+            var buffer = try ControlMessage.encode(message)
+            return try ControlMessage.decode(ControlFrame.next(buffer: &buffer)!)
+        }
+
+        let hello = try roundTrip(ControlMessage.make("hello") {
+            $0.busy = true
+            $0.name = "Studio"
+        })
+        XCTAssertEqual(hello.busy, true)
+        XCTAssertEqual(hello.name, "Studio")
+
+        let ask = try roundTrip(ControlMessage.make("requestPairing") {
+            $0.name = "Studio iPhone"
+            $0.takeOver = true
+        })
+        XCTAssertEqual(ask.type, "requestPairing")
+        XCTAssertEqual(ask.name, "Studio iPhone")
+        XCTAssertEqual(ask.takeOver, true)
+
+        let approved = try roundTrip(ControlMessage.make("pairingApproved") { $0.key = key })
+        XCTAssertEqual(approved.type, "pairingApproved")
+        XCTAssertEqual(approved.key, key)
+        XCTAssertEqual(Data(controlHex: approved.key!)?.count, ControlProtocol.pairingLength)
+
+        let takeover = try roundTrip(ControlMessage.make("session") {
+            $0.key = key
+            $0.takeOver = true
+        })
+        XCTAssertEqual(takeover.takeOver, true)
+        XCTAssertEqual(Data(controlHex: takeover.key!)?.count, ControlProtocol.pairingLength)
+
+        let busy = try roundTrip(ControlMessage.make("notice") {
+            $0.notice = "Already controlled."
+            $0.sessionBusy = true
+        })
+        XCTAssertEqual(busy.sessionBusy, true)
+        XCTAssertNil(busy.takenOver)
+
+        let lost = try roundTrip(ControlMessage.make("notice") {
+            $0.notice = "Another device took over."
+            $0.takenOver = true
+        })
+        XCTAssertEqual(lost.takenOver, true)
+        XCTAssertNil(lost.authFailed)
+
+        // A plain session from an older build carries no admission claim.
+        var plain = try ControlMessage.encode(ControlMessage.make("session") { $0.key = key })
+        let decodedPlain = try ControlMessage.decode(ControlFrame.next(buffer: &plain)!)
+        XCTAssertNil(decodedPlain.takeOver)
+        XCTAssertNil(decodedPlain.sessionBusy)
+        XCTAssertNil(decodedPlain.busy)
+        XCTAssertNil(decodedPlain.takenOver)
+    }
+
+    /// Receiving bytes resets the silence clock. This is the line the
+    /// dead-radio recovery depends on: without it a live phone that simply
+    /// hasn't been steered looks idle and the Mac drops it.
+    func testReceivingBytesResetsSilenceClock() {
+        let ready = expectation(description: "listener ready")
+        let gotPing = expectation(description: "client received a ping")
+        let listener = try! NWListener(using: .tcp)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+        }
+        listener.newConnectionHandler = { connection in
+            let wire = ControlWire(connection)
+            wire.start()
+            // Hold the connection open past the silence gap, then speak, so
+            // a reset that never happened would show as aged.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) {
+                wire.send(ControlMessage.make("ping"))
+            }
+        }
+        listener.start(queue: .global())
+        wait(for: [ready], timeout: 5)
+        let client = ControlWire(NWConnection(host: "127.0.0.1", port: listener.port!,
+                                              using: NWParameters(tls: nil, tcp: ControlWire.tunedTCP())))
+        client.onMessage = { _ in gotPing.fulfill() }
+        client.start()
+        wait(for: [gotPing], timeout: 5)
+        // Bytes just arrived even though the socket sat idle over a second.
+        XCTAssertLessThan(client.secondsSinceRead, 1)
+        client.close()
+        listener.cancel()
+    }
+
     // MARK: Wire
 
     /// Messages cross a real TCP connection in order, including payloads
