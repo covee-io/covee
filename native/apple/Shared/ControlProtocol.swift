@@ -60,6 +60,9 @@ struct ControlMessage: Codable {
     var unicodeTextAvailable: Bool?
     var scrollMomentumAvailable: Bool?
     var appFitAvailable: Bool?
+    /// The Mac can check an account's password, so a phone can pair without
+    /// anyone at the Mac and without the code.
+    var passwordAuthAvailable: Bool?
 
     // session (phone → Mac): the pinned pairing key, as hex.
     var key: String?
@@ -67,6 +70,13 @@ struct ControlMessage: Codable {
     /// turned away. The Mac still requires the pairing key; the current
     /// controller is told it lost the session.
     var takeOver: Bool?
+
+    // signIn (phone → Mac): pair by proving knowledge of a Mac account's
+    // password instead of the code. The Mac checks it against its directory
+    // and, on success, hands back the pairing key like an Allow tap. This is
+    // how a phone pairs from away, where nobody can tap Allow.
+    var user: String?
+    var password: String?
 
     // notice (Mac → phone): something the user should read; authFailed marks
     // a rejected pairing so the phone asks for the code again.
@@ -254,14 +264,23 @@ enum ControlPolicy {
     /// for a missed ping; past it the controller is gone, whatever TCP thinks.
     static let controllerSilenceSeconds = 15.0
 
-    /// A connection that has not presented a valid pairing key must not hold
-    /// the session: a phone tapped Control by mistake, or a network scanner,
-    /// would otherwise keep the Mac "being controlled" until someone noticed.
-    static let pairingTimeoutSeconds = 30.0
+    /// A connection that has not paired holds no session, but its candidate
+    /// slot stays open long enough to type a user name and password into it.
+    /// A newer arrival replaces it, so lingering costs nothing to the owner.
+    static let pairingTimeoutSeconds = 120.0
 
-    /// A pending request to let a phone in without typing the code. Short:
-    /// the person is at the Mac, deciding now, or the request is stale.
-    static let pairingRequestSeconds = 60.0
+    /// A pending request to let a phone in without typing the code lasts
+    /// longer than typing credentials: the decision may come after the
+    /// person walks to the Mac, not while standing at it.
+    static let pairingRequestSeconds = 180.0
+
+    /// A rejected sign-in answers after a beat, so a run of guesses cannot
+    /// outrun the directory it is guessing against. The third failure in a
+    /// row also turns the attempts after it away outright, for longer; a
+    /// typo costs one second, not a lecture.
+    static func signInPunishment(failures: Int) -> (answerDelay: TimeInterval, lockout: TimeInterval) {
+        (1, failures >= 3 ? 15 : 0)
+    }
 
     /// Both ends pinging and the Mac waiting out a dead controller.
     static func controllerIsSilent(seconds: Double) -> Bool {

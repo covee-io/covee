@@ -309,9 +309,11 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(ControlPolicy.controllerIsSilent(seconds: limit - 0.001))
         XCTAssertTrue(ControlPolicy.controllerIsSilent(seconds: limit))
         XCTAssertTrue(ControlPolicy.controllerIsSilent(seconds: limit * 10))
-        // An unpaired connection gets longer than a working session needs,
-        // and typing a code by hand has to fit inside it.
+        // An unpaired connection gets longer than a working session needs —
+        // a user name and password take real time to type — and waiting for
+        // a decision at the Mac lasts longer still.
         XCTAssertGreaterThan(ControlPolicy.pairingTimeoutSeconds, limit)
+        XCTAssertGreaterThan(ControlPolicy.pairingTimeoutSeconds, ControlPolicy.heartbeatSeconds * 3)
         XCTAssertGreaterThan(ControlPolicy.pairingRequestSeconds, ControlPolicy.pairingTimeoutSeconds)
     }
 
@@ -372,6 +374,46 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(decodedPlain.sessionBusy)
         XCTAssertNil(decodedPlain.busy)
         XCTAssertNil(decodedPlain.takenOver)
+    }
+
+    /// Pairing from away rides the same framing: the Mac advertises that it
+    /// checks account passwords, and the phone's reply crosses byte for byte.
+    /// An older build's hello carries neither claim.
+    func testSignInSurvivesTheFraming() throws {
+        func roundTrip(_ message: ControlMessage) throws -> ControlMessage {
+            var buffer = try ControlMessage.encode(message)
+            return try ControlMessage.decode(ControlFrame.next(buffer: &buffer)!)
+        }
+
+        let hello = try roundTrip(ControlMessage.make("hello") { $0.passwordAuthAvailable = true })
+        XCTAssertEqual(hello.passwordAuthAvailable, true)
+
+        let signIn = try roundTrip(ControlMessage.make("signIn") {
+            $0.user = "studio"
+            $0.password = "not-a-real-password"
+        })
+        XCTAssertEqual(signIn.type, "signIn")
+        XCTAssertEqual(signIn.user, "studio")
+        XCTAssertEqual(signIn.password, "not-a-real-password")
+        XCTAssertNil(signIn.key)
+
+        let oldHello = try roundTrip(ControlMessage.make("hello"))
+        XCTAssertNil(oldHello.passwordAuthAvailable)
+        XCTAssertNil(oldHello.user)
+        XCTAssertNil(oldHello.password)
+    }
+
+    /// Guessing a password must cost time: every rejection answers after a
+    /// beat, a typo locks nothing, and the third failure in a row turns the
+    /// attempts after it away.
+    func testRepeatedSignInFailuresLockTheNextAttempts() {
+        let first = ControlPolicy.signInPunishment(failures: 1)
+        let second = ControlPolicy.signInPunishment(failures: 2)
+        let third = ControlPolicy.signInPunishment(failures: 3)
+        XCTAssertGreaterThan(first.answerDelay, 0)
+        XCTAssertEqual(first.lockout, 0)
+        XCTAssertEqual(second.lockout, 0)
+        XCTAssertGreaterThan(third.lockout, 0)
     }
 
     /// Receiving bytes resets the silence clock. This is the line the

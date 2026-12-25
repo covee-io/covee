@@ -514,9 +514,10 @@ private struct UpdateSettings: View {
 }
 
 /// Let this Mac be viewed and steered from an iPhone or iPad on the network.
-/// The toggle keeps the Mac listening; the pairing code is what the phone
-/// types the first time. Accessibility and Screen Recording permissions are
-/// asked for on demand, the way the system requires.
+/// The toggle keeps the Mac listening. The phone pairs once — a tap here,
+/// or the Mac account's password when away — and is remembered after that.
+/// Accessibility and Screen Recording permissions are asked for on demand,
+/// the way the system requires.
 private struct ControlSettings: View {
     @ObservedObject private var host = ControlHost.shared
     @State private var showsPairingCode = false
@@ -577,7 +578,7 @@ private struct ControlSettings: View {
                                 Button("New pairing code", systemImage: "arrow.triangle.2.circlepath") { host.regeneratePairingCode() }
                                     .buttonStyle(.bordered)
                             }
-                            Text("The phone normally asks and you tap Allow above. The code is for pairing without someone at this Mac — a family member, or your own phone when you are away. It is stored on both devices.")
+                            Text("The phone normally signs in with this Mac's user name and password — that works from anywhere, with no one at the Mac. At the Mac, tap Allow above instead. The code is a spare key for pairing by hand; it is stored on both devices.")
                                 .coveeNote()
                         }.padding(.top, 6)
                     }

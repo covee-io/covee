@@ -217,6 +217,7 @@ final class ControlHost: ObservableObject {
             $0.unicodeTextAvailable = true
             $0.scrollMomentumAvailable = true
             $0.appFitAvailable = ControlInputInjector.trusted
+            $0.passwordAuthAvailable = true
         })
     }
 
@@ -280,6 +281,29 @@ final class ControlHost: ObservableObject {
             candidate?.send(ControlMessage.make("notice") {
                 $0.notice = "Waiting for you to allow this on the Mac."
             })
+        case "signIn":
+            // Pairing from away: prove a Mac account's password and receive
+            // the key, the same authority an Allow tap carries. While the
+            // directory checks, this candidate is answering to the phone,
+            // not waiting for a decision at the Mac, so it keeps its window.
+            candidateSince = ProcessInfo.processInfo.systemUptime
+            guard let candidate, let user = message.user, !user.isEmpty,
+                  let password = message.password, !password.isEmpty else { return }
+            MacAccountAuthenticator.shared.verify(user: user, password: password) { [weak self] result in
+                guard let self, self.candidate === candidate else { return }
+                switch result {
+                case .success:
+                    let key = self.loadOrCreateKey()
+                    self.pairingCode = key.controlHex
+                    self.pairingRequest = nil
+                    candidate.send(ControlMessage.make("pairingApproved") { $0.key = key.controlHex })
+                case .failure(let error):
+                    candidate.send(ControlMessage.make("notice") {
+                        $0.notice = error.localizedDescription
+                        $0.authFailed = true
+                    })
+                }
+            }
         case "selectDisplay":
             guard authenticated, let id = message.displayID else { return }
             selectDisplay(displayID: id)
@@ -375,7 +399,7 @@ final class ControlHost: ObservableObject {
         }, onFrame: { [weak self] output in
             Task { @MainActor in self?.encoded(output) }
         }, onError: { [weak self] error in
-            Task { @MainActor in self?.notice = "Encoding failed: \(error.localizedDescription)" }
+            Task { @MainActor in self?.streamProblem("Encoding failed: \(error.localizedDescription)") }
         })
         self.capture = capture
         Task {
@@ -390,7 +414,9 @@ final class ControlHost: ObservableObject {
                     })
                 }
             } catch {
-                self.notice = "Screen capture failed: \(error.localizedDescription). Allow Covee in System Settings → Privacy & Security → Screen Recording."
+                // The phone must hear this too: a silent failure here is a
+                // phone stuck on Connecting with no idea what to do.
+                self.streamProblem("Screen capture failed: \(error.localizedDescription). Allow Covee in System Settings → Privacy & Security → Screen Recording.")
             }
             self.applyingFit = false
             // Front-app changes that arrived while the stream was starting
@@ -399,6 +425,13 @@ final class ControlHost: ObservableObject {
         }
     }
 
+    /// A capture or encoding problem is shown here and told to the phone.
+    /// The session stays open: granting Screen Recording may take a relaunch
+    /// of Covee, and the phone can ask for a key frame once it has.
+    private func streamProblem(_ text: String) {
+        notice = text
+        wire?.send(ControlMessage.make("notice") { $0.notice = text })
+    }
     // MARK: App fit
 
     func setAppFit(_ on: Bool) {

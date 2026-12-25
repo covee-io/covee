@@ -15,6 +15,8 @@ final class ControlSession: ObservableObject {
         /// Another device holds this screen; this phone may take it over.
         case busy
         case needsPairingCode
+        /// Pairing from away: prove a Mac account's password, get the key.
+        case needsSignIn
         case connected
         case ended(String?)
     }
@@ -32,6 +34,8 @@ final class ControlSession: ObservableObject {
     @Published private(set) var pointerPosition: CGPoint = .zero
     /// Whether the Mac supports app fit (Accessibility granted there).
     @Published private(set) var appFitAvailable = false
+    /// The Mac checks account passwords, so pairing needs no one at it.
+    @Published private(set) var passwordAuthAvailable = false
     /// The Mac already has a controller; this session may take over.
     @Published private(set) var macBusy = false
     /// Whether the Mac is currently streaming the frontmost app's window
@@ -52,6 +56,9 @@ final class ControlSession: ObservableObject {
     private var wantsApproval = false
     private var approvalRequested = false
     private var approvalTakeOver = false
+    /// Credentials waiting to pair with, sent once hello proves the Mac reads.
+    private var signInUser: String?
+    private var signInPassword: String?
     private var heartbeat: Timer?
     private var dragging = false
     private var draggingButton = "left"
@@ -116,7 +123,52 @@ final class ControlSession: ObservableObject {
     /// person at the Mac allows it; the key arrives on this connection.
     func requestApproval(takeOver: Bool = false) {
         approvalTakeOver = takeOver
+        signInUser = nil
+        signInPassword = nil
         connect(pairingCode: nil, approval: true)
+    }
+
+    /// Pairs from away: the Mac checks this account's password against its
+    /// own directory and hands back the remembered key. No one at the Mac,
+    /// no 64-character code to carry.
+    func signIn(user: String, password: String) {
+        signInUser = user
+        signInPassword = password
+        wantsApproval = false
+        if wire != nil {
+            sendSignIn()
+            phase = .connecting
+            notice = nil
+        } else {
+            connect()
+        }
+    }
+
+    private func sendSignIn() {
+        guard let user = signInUser, let password = signInPassword else { return }
+        wire?.send(ControlMessage.make("signIn") {
+            $0.user = user
+            $0.password = password
+        })
+        signInUser = nil
+        signInPassword = nil
+    }
+
+    /// Switches the panel between pairing paths. On the first hello nobody
+    /// knows yet whether the Mac checks passwords, so start with a connect;
+    /// its hello decides the panel.
+    func showSignInEntry() {
+        notice = nil
+        if passwordAuthAvailable {
+            phase = .needsSignIn
+        } else if wire == nil {
+            connect()
+        }
+    }
+
+    func showPairingCodeEntry() {
+        notice = nil
+        phase = .needsPairingCode
     }
 
     /// Sends the request once the connection is up; hello is the Mac's
@@ -152,6 +204,8 @@ final class ControlSession: ObservableObject {
 
     func submit(pairingCode code: String, takeOver: Bool = false) {
         approvalTakeOver = takeOver
+        signInUser = nil
+        signInPassword = nil
         connect(pairingCode: code)
     }
 
@@ -176,6 +230,7 @@ final class ControlSession: ObservableObject {
         case "hello":
             displays = message.displays ?? []
             appFitAvailable = message.appFitAvailable ?? false
+            passwordAuthAvailable = message.passwordAuthAvailable ?? false
             macBusy = message.busy ?? false
             if let code = pairingCode, !code.isEmpty {
                 wire?.send(ControlMessage.make("session") {
@@ -186,8 +241,10 @@ final class ControlSession: ObservableObject {
                 })
             } else if wantsApproval {
                 sendApprovalRequest()
+            } else if signInUser != nil {
+                sendSignIn()
             } else {
-                phase = .needsPairingCode
+                phase = passwordAuthAvailable ? .needsSignIn : .needsPairingCode
             }
         case "pairingApproved":
             // The person at the Mac said yes; the key arrives here and is
@@ -252,7 +309,7 @@ final class ControlSession: ObservableObject {
                 notice = message.notice
                 wire?.close()
                 wire = nil
-                phase = .needsPairingCode
+                phase = passwordAuthAvailable ? .needsSignIn : .needsPairingCode
                 ControlPairingCodes.forget(target.id)
             } else {
                 notice = message.notice

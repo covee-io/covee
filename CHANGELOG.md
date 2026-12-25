@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 (2026-12-25)
+
+- Pairing works when you are away from the Mac: the phone signs in once with the Mac's **user name and password** — the same account as its login window — over the encrypted network, and is remembered after that. Allow on the Mac stays as the tap when you are there; the pairing code stays as a spare. Wrong names or passwords are answered alike, and repeated failures have to wait, like any login.
+- A Mac that cannot start showing its screen — Screen Recording not granted yet — now tells the phone why, instead of leaving it on Connecting with no word. The message names the permission and where to grant it.
+
 ## 0.2.1 (2026-12-24)
 
 - Pairing a phone with a Mac is now one tap: on the phone, **Ask the Mac** lets the Mac offer an **Allow** button in its Settings, and that's the whole exchange — the keys travel over the network and are remembered on both devices. The pairing code can still be typed instead, for when no one is at the Mac. Only the Mac's owner can allow it, so the tap carries the same authority the code did.

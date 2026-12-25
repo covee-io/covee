@@ -13,6 +13,8 @@ struct ControlView: View {
     @ObservedObject var session: ControlSession
     var close: () -> Void
     @State private var code = ""
+    @State private var user = ""
+    @State private var password = ""
     @State private var keyboard = false
 
     var body: some View {
@@ -65,13 +67,7 @@ struct ControlView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .tint(Color.coveeAccent)
         .onAppear {
-            if let saved = ControlPairingCodes.read(for: session.target.id) {
-                session.connect(pairingCode: saved)
-            } else {
-                // No code yet: ask the Mac to allow this phone rather than
-                // starting with a text field for 64 hex characters.
-                session.requestApproval()
-            }
+            connectFresh()
         }
         .onDisappear { session.disconnect() }
     }
@@ -116,6 +112,41 @@ struct ControlView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                     .coveeTouchTarget()
+            case .needsSignIn:
+                Label {
+                    Text("Sign in to \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
+                } icon: {
+                    Image(systemName: "person.badge.key").foregroundStyle(Color.coveeAccent)
+                }
+                Text("Use an account on the Mac — the same user name and password as its login window. Covee checks them on the Mac and remembers this phone; next time it connects by itself, from anywhere.")
+                    .coveeDetail()
+                TextField("User name", text: $user,
+                          prompt: Text("User name").foregroundStyle(Color.coveeMuted))
+                    .textFieldStyle(.roundedBorder)
+                    .foregroundStyle(Color.coveeInk)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .frame(minHeight: 44)
+                SecureField("Password", text: $password,
+                            prompt: Text("Password").foregroundStyle(Color.coveeMuted))
+                    .textFieldStyle(.roundedBorder)
+                    .foregroundStyle(Color.coveeInk)
+                    .onSubmit(signIn)
+                    .frame(minHeight: 44)
+                Button("Sign in", action: signIn)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
+                    .disabled(user.isEmpty || password.isEmpty)
+                Divider()
+                Text("At the Mac right now? Tap Allow there instead.")
+                    .coveeNote()
+                Button("Ask the Mac") { session.requestApproval(takeOver: session.macBusy) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .coveeTouchTarget()
+                Button("Use the pairing code instead") { session.showPairingCodeEntry() }
+                    .font(.callout)
             case .needsPairingCode:
                 Label {
                     Text("Control \(session.target.name)").font(.headline).foregroundStyle(Color.coveeInk)
@@ -124,6 +155,10 @@ struct ControlView: View {
                 }
                 Text("You are on the same network, so this Mac only needs to know it's you. Ask it, and tap Allow on the Mac — no code to type.")
                     .coveeDetail()
+                if session.passwordAuthAvailable {
+                    Button("Sign in with the Mac account instead") { session.showSignInEntry() }
+                        .font(.callout)
+                }
                 Button(session.macBusy ? "Ask to take over" : "Ask the Mac") {
                     session.requestApproval(takeOver: session.macBusy)
                 }
@@ -156,13 +191,7 @@ struct ControlView: View {
                     .font(.callout).foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
                 Text("On the Mac, “Let my iPhone control this Mac” must be on in Covee's Settings.")
                     .coveeNote()
-                Button("Connect again") {
-                    if let saved = ControlPairingCodes.read(for: session.target.id) {
-                        session.connect(pairingCode: saved)
-                    } else {
-                        session.requestApproval()
-                    }
-                }
+                Button("Connect again") { connectFresh() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .coveeTouchTarget()
@@ -180,6 +209,24 @@ struct ControlView: View {
         code = ""
         guard !entered.isEmpty else { return }
         session.submit(pairingCode: entered)
+    }
+
+    private func signIn() {
+        let name = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !password.isEmpty else { return }
+        session.signIn(user: name, password: password)
+        password = ""
+    }
+
+    /// A remembered key connects straight away; otherwise let the Mac's
+    /// hello pick the panel — sign-in when it checks account passwords,
+    /// asking for a tap when it does not.
+    private func connectFresh() {
+        if let saved = ControlPairingCodes.read(for: session.target.id) {
+            session.connect(pairingCode: saved)
+        } else {
+            session.showSignInEntry()
+        }
     }
 }
 
