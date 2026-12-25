@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: '5.0'
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ''
-    MARKETING_VERSION: '0.2.2'
+    MARKETING_VERSION: '0.2.3'
     # Quoted: unquoted, a JSON round trip of this spec turned it into YES.
     CURRENT_PROJECT_VERSION: '1'
     # '-development' selects the entitlements for archiving with development signing
@@ -221,6 +221,7 @@ targets:
       # conversion, without the views or the Mac-only injection.
       - Shared/ControlProtocol.swift
       - Remote/Control/ControlSender.swift
+      - Remote/Control/ControlAdmission.swift
       - Remote/Control/ControlMotion.swift
       - Remote/Control/ControlVideoEncoder.swift
       - Remote/Control/ControlWire.swift

@@ -73,8 +73,16 @@ final class ControlWire {
     }
 
     private func closed(_ error: Error?) {
+        // Release the socket too: a peer that sent FIN leaves our side in
+        // CLOSE_WAIT until we cancel, and a half-closed control connection is
+        // done — it cannot carry the rest of a session. Closing here is why a
+        // disconnecting phone stops leaking sockets on the Mac.
+        connection.cancel()
+        // The handlers capture this wire; clearing them breaks the cycle so
+        // the NWConnection (and its socket) is actually released.
         let notify = onClosed
         onClosed = nil
+        onMessage = nil
         notify?(error)
     }
 
@@ -88,17 +96,22 @@ final class ControlWire {
                 self.buffer.append(data)
                 self.lastReadAt = ProcessInfo.processInfo.systemUptime
             }
+            // Report the peer's end-of-stream (or error), but only after every
+            // whole frame in this chunk has been delivered.
+            var finish: Error??
             do {
                 while let payload = try ControlFrame.next(buffer: &self.buffer) {
                     let message = try ControlMessage.decode(payload)
                     self.onMessage?(message)
                 }
             } catch {
-                self.closed(error)
-                return
+                finish = .some(error)
             }
-            if isComplete || error != nil {
-                self.closed(error)
+            if finish == nil && (isComplete || error != nil) {
+                finish = .some(error)
+            }
+            if let finish {
+                self.closed(finish)
             } else {
                 self.receive()
             }

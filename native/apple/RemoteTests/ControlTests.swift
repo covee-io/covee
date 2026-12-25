@@ -489,6 +489,129 @@ final class ControlTests: XCTestCase {
         listener.cancel()
     }
 
+    // MARK: Waiting connections
+
+    /// A late arrival must not take the place of a phone already asking for
+    /// an Allow tap: the tap belongs to the asker, whatever knocks after it.
+    @MainActor func testLateArrivalCannotStealTheAllowTap() {
+        var clock: TimeInterval = 0
+        let admission = ControlAdmission(now: { clock })
+        let phone = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        let probe = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        admission.add(phone)
+        admission.receivedRequest(from: phone, name: "Studio iPhone")
+        clock += 64 // a loopback scanner arriving mid-request
+        admission.add(probe)
+        XCTAssertTrue(admission.owns(phone))
+        XCTAssertTrue(admission.requester === phone)
+        XCTAssertEqual(admission.requestName, "Studio iPhone")
+        phone.close()
+        probe.close()
+    }
+
+    /// A sign-in being checked by the directory keeps its own connection:
+    /// a probe arriving during the check cannot void the answer's recipient.
+    @MainActor func testSignInKeepsItsConnectionThroughALaterArrival() {
+        var clock: TimeInterval = 0
+        let admission = ControlAdmission(now: { clock })
+        let phone = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        admission.add(phone)
+        clock += 119 // the directory check outlasts the plain window
+        admission.keepAlive(phone)
+        admission.add(ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp)))
+        admission.expireStale()
+        XCTAssertTrue(admission.owns(phone))
+        phone.close()
+    }
+
+    /// The banner clears when the asking phone leaves before anyone answers.
+    @MainActor func testBannerFollowsTheAsker() {
+        let admission = ControlAdmission(now: { 0 })
+        let phone = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        admission.add(phone)
+        admission.receivedRequest(from: phone, name: "iPhone")
+        XCTAssertEqual(admission.requestName, "iPhone")
+        admission.remove(phone)
+        XCTAssertNil(admission.requestName)
+        XCTAssertNil(admission.requester)
+        phone.close()
+    }
+
+    /// An asking phone keeps its longer window; a connection that only said
+    /// hello is turned away after its minute, banner and place alike.
+    @MainActor func testEachConnectionKeepsItsOwnWindow() {
+        var clock: TimeInterval = 0
+        let admission = ControlAdmission(now: { clock })
+        let asker = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        let quiet = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        admission.add(asker)
+        admission.receivedRequest(from: asker, name: "iPhone")
+        admission.add(quiet)
+        clock += ControlPolicy.pairingTimeoutSeconds + 1
+        admission.expireStale()
+        XCTAssertTrue(admission.owns(asker))
+        XCTAssertFalse(admission.owns(quiet))
+        XCTAssertEqual(admission.requestName, "iPhone")
+        clock += ControlPolicy.pairingRequestSeconds + 1
+        admission.expireStale()
+        XCTAssertFalse(admission.owns(asker))
+        XCTAssertNil(admission.requestName)
+        asker.close()
+        quiet.close()
+    }
+
+    /// Capacity turns away the oldest idle knock first, never the phone
+    /// waiting for a decision at the Mac.
+    @MainActor func testCapacityEvictsIdleKnocksBeforeTheAsker() {
+        let admission = ControlAdmission(now: { 0 })
+        let asker = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+        admission.add(asker)
+        admission.receivedRequest(from: asker, name: "iPhone")
+        var extras: [ControlWire] = []
+        for _ in 0..<(ControlAdmission.maxWaiting + 2) {
+            let wire = ControlWire(NWConnection(host: "127.0.0.1", port: 48730, using: .tcp))
+            extras.append(wire)
+            admission.add(wire)
+        }
+        XCTAssertTrue(admission.owns(asker))
+        XCTAssertTrue(admission.requester === asker)
+        asker.close()
+        extras.forEach { $0.close() }
+    }
+
+    // MARK: Ended connections
+
+    /// A peer's FIN must end the wire (and release the socket) once its last
+    /// frame is delivered; a half-closed connection cannot carry a session.
+    func testPeerEndOfStreamClosesTheWireAfterItsLastMessage() {
+        let ready = expectation(description: "listener ready")
+        let gotMessage = expectation(description: "last message delivered")
+        let closedNotice = expectation(description: "wire reported the close")
+        let listener = try! NWListener(using: .tcp)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            let payload = try! ControlMessage.encode(ControlMessage.make("ping"))
+            // The frame, then the FIN: delivery first, then the peer's end.
+            connection.send(content: payload, completion: .contentProcessed { _ in
+                connection.send(content: nil, contentContext: .finalMessage,
+                                isComplete: true, completion: .contentProcessed { _ in })
+            })
+        }
+        listener.start(queue: .global())
+        wait(for: [ready], timeout: 5)
+        let client = ControlWire(NWConnection(host: "127.0.0.1", port: listener.port!,
+                                              using: NWParameters(tls: nil, tcp: ControlWire.tunedTCP())))
+        client.onMessage = { message in
+            if message.type == "ping" { gotMessage.fulfill() }
+        }
+        client.onClosed = { _ in closedNotice.fulfill() }
+        client.start()
+        wait(for: [gotMessage, closedNotice], timeout: 5, enforceOrder: true)
+        listener.cancel()
+    }
     private final class OrderedBox: @unchecked Sendable {
         private let lock = NSLock()
         private var items: [UInt64] = []

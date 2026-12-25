@@ -35,7 +35,6 @@ final class ControlHost: ObservableObject {
     /// A phone asking to be let in without the code; the person at the Mac
     /// allows or denies it. Nil when nobody is asking.
     @Published private(set) var pairingRequest: String?
-    private var pairingRequestedAt: TimeInterval = 0
     /// App fit: stream only the frontmost app's window. The phone
     /// turns it on; the Mac follows the front app until it is turned off.
     @Published private(set) var appFit = false
@@ -44,10 +43,14 @@ final class ControlHost: ObservableObject {
 
     private var listener: NWListener?
     private var wire: ControlWire?
-    /// A connection that has said hello but not yet paired. It holds no
-    /// session; the watchdog gives it a deadline.
-    private var candidate: ControlWire?
-    private var candidateSince: TimeInterval = 0
+    /// Connections that have said hello but not yet paired. Each holds its
+    /// own place and deadline: a probe arriving while a phone signs in can
+    /// neither take the phone's answer nor its Allow tap.
+    private lazy var admission: ControlAdmission = {
+        let admission = ControlAdmission()
+        admission.onRequestChanged = { [weak self] name in self?.pairingRequest = name }
+        return admission
+    }()
     private var capture: ControlCaptureSession?
     private var cursors: ControlCursorStream?
     private var injector: ControlInputInjector?
@@ -124,9 +127,7 @@ final class ControlHost: ObservableObject {
 
     func stop() {
         endSession(reason: nil)
-        candidate?.close()
-        candidate = nil
-        pairingRequest = nil
+        admission.closeAll()
         listener?.cancel()
         listener = nil
         watchdog?.invalidate()
@@ -137,20 +138,22 @@ final class ControlHost: ObservableObject {
     /// The person at the Mac lets the asking phone in: it receives the key
     /// on its own connection and pairs with it, like a typed code.
     func allowPairing() {
-        guard pairingRequest != nil, let candidate else { return }
-        pairingRequest = nil
+        // The key goes to the connection that asked, even if other
+        // connections knocked after it.
+        guard let wire = admission.requester else { return }
+        admission.clearRequest()
         let key = loadOrCreateKey()
         pairingCode = key.controlHex
-        candidate.send(ControlMessage.make("pairingApproved") { $0.key = key.controlHex })
+        wire.send(ControlMessage.make("pairingApproved") { $0.key = key.controlHex })
     }
 
     func denyPairing() {
-        guard pairingRequest != nil else { return }
-        pairingRequest = nil
-        candidate?.send(ControlMessage.make("notice") {
+        guard let wire = admission.requester else { return }
+        admission.clearRequest()
+        wire.send(ControlMessage.make("notice") {
             $0.notice = "The request was declined on the Mac."
         })
-        candidate?.close()
+        wire.close()
     }
 
     /// A new code turns away anyone using the old one — including a phone
@@ -160,10 +163,8 @@ final class ControlHost: ObservableObject {
         ControlKeychain.save(key, service: Self.keychainService, account: Self.keychainAccount)
         pairingCode = key.controlHex
         endSession(reason: "The pairing code changed on the Mac.")
-        // The pending request was made under the old code; it is void.
-        candidate?.close()
-        candidate = nil
-        pairingRequest = nil
+        // Requests were made under the old code; they are void.
+        admission.closeAll()
     }
 
     func copyPairingCode() {
@@ -190,23 +191,21 @@ final class ControlHost: ObservableObject {
     // MARK: Connections
 
     private func accepted(_ connection: NWConnection) {
-        // A candidate holds no session: only a valid pairing promotes it.
-        // The newest arrival replaces a candidate still waiting to pair.
-        candidate?.close()
+        // A waiting connection holds no session: only a valid pairing
+        // promotes it. It keeps its place even when another arrives, so a
+        // probe cannot evict a phone mid-sign-in or mid-Allow.
         let candidate = ControlWire(connection)
-        self.candidate = candidate
-        candidateSince = ProcessInfo.processInfo.systemUptime
-        candidate.onMessage = { [weak self] message in
+        admission.add(candidate)
+        candidate.onMessage = { [weak self, weak candidate] message in
             Task { @MainActor in
-                guard let self, self.candidate === candidate else { return }
+                guard let self, let candidate, self.admission.owns(candidate) else { return }
                 self.received(message, from: candidate)
             }
         }
-        candidate.onClosed = { [weak self] _ in
+        candidate.onClosed = { [weak self, weak candidate] _ in
             Task { @MainActor in
-                guard let self, self.candidate === candidate else { return }
-                self.candidate = nil
-                self.pairingRequest = nil
+                guard let self, let candidate else { return }
+                self.admission.remove(candidate)
             }
         }
         candidate.start()
@@ -244,11 +243,11 @@ final class ControlHost: ObservableObject {
     private func received(_ message: ControlMessage, from source: ControlWire) {
         switch message.type {
         case "session":
-            guard let candidate else { return }
+            guard admission.owns(source) else { return }
             guard let hex = message.key, let key = Data(controlHex: hex),
                   key.count == ControlProtocol.pairingLength,
                   key == ControlKeychain.read(service: Self.keychainService, account: Self.keychainAccount) else {
-                candidate.send(ControlMessage.make("notice") {
+                source.send(ControlMessage.make("notice") {
                     $0.notice = "That pairing code didn't match."
                     $0.authFailed = true
                 })
@@ -258,13 +257,12 @@ final class ControlHost: ObservableObject {
             // controller already using it takes an explicit request, so a
             // second paired phone cannot cut in by simply opening the page.
             if authenticated, message.takeOver != true {
-                candidate.send(ControlMessage.make("notice") {
+                source.send(ControlMessage.make("notice") {
                     $0.notice = "This Mac is already being controlled. Take over to use it from here."
                     $0.sessionBusy = true
                 })
                 return
             }
-            pairingRequest = nil
             if authenticated {
                 wire?.send(ControlMessage.make("notice") {
                     $0.notice = "Another device started controlling this Mac."
@@ -272,33 +270,36 @@ final class ControlHost: ObservableObject {
                 })
             }
             endSession(reason: nil)
-            self.candidate = nil
-            adopt(candidate)
+            admission.closeAll(except: source)
+            // Out of the waiting set: the controller is not a knocker, and
+            // no capacity eviction may ever close its wire. Its onClosed
+            // still asks for removal; that is a no-op from here on.
+            admission.remove(source)
+            adopt(source)
             beginSession()
         case "requestPairing":
-            pairingRequest = message.name ?? "An iPhone or iPad"
-            pairingRequestedAt = ProcessInfo.processInfo.systemUptime
-            candidate?.send(ControlMessage.make("notice") {
+            admission.receivedRequest(from: source, name: message.name ?? "An iPhone or iPad")
+            source.send(ControlMessage.make("notice") {
                 $0.notice = "Waiting for you to allow this on the Mac."
             })
         case "signIn":
             // Pairing from away: prove a Mac account's password and receive
             // the key, the same authority an Allow tap carries. While the
-            // directory checks, this candidate is answering to the phone,
+            // directory checks, this connection is answering to the phone,
             // not waiting for a decision at the Mac, so it keeps its window.
-            candidateSince = ProcessInfo.processInfo.systemUptime
-            guard let candidate, let user = message.user, !user.isEmpty,
+            admission.keepAlive(source)
+            guard let user = message.user, !user.isEmpty,
                   let password = message.password, !password.isEmpty else { return }
-            MacAccountAuthenticator.shared.verify(user: user, password: password) { [weak self] result in
-                guard let self, self.candidate === candidate else { return }
+            MacAccountAuthenticator.shared.verify(user: user, password: password) { [weak self, weak source] result in
+                guard let self, let source, self.admission.owns(source) else { return }
                 switch result {
                 case .success:
                     let key = self.loadOrCreateKey()
                     self.pairingCode = key.controlHex
-                    self.pairingRequest = nil
-                    candidate.send(ControlMessage.make("pairingApproved") { $0.key = key.controlHex })
+                    self.admission.clearRequest()
+                    source.send(ControlMessage.make("pairingApproved") { $0.key = key.controlHex })
                 case .failure(let error):
-                    candidate.send(ControlMessage.make("notice") {
+                    source.send(ControlMessage.make("notice") {
                         $0.notice = error.localizedDescription
                         $0.authFailed = true
                     })
@@ -725,23 +726,9 @@ final class ControlHost: ObservableObject {
 
     private func watchdogTick() {
         let now = ProcessInfo.processInfo.systemUptime
-        // A candidate that never pairs — a scanner, a mistaken tap, a phone
-        // that gave up — must not linger, and an asking phone gets its minute.
-        if let candidate {
-            let asking = pairingRequest != nil
-            let since = asking ? pairingRequestedAt : candidateSince
-            let limit = asking ? ControlPolicy.pairingRequestSeconds : ControlPolicy.pairingTimeoutSeconds
-            if now - since >= limit {
-                if asking {
-                    candidate.send(ControlMessage.make("notice") {
-                        $0.notice = "The request timed out on the Mac."
-                    })
-                }
-                candidate.close()
-                self.candidate = nil
-                pairingRequest = nil
-            }
-        }
+        // Connections that never pair — scanners, mistaken taps, a phone
+        // that gave up — must not linger; an asking phone gets its minutes.
+        admission.expireStale()
         guard authenticated, let wire, let capture else { return }
         // A phone whose radio died mid-session sends no FIN; TCP keepalive
         // can take minutes to notice. Its silence is the signal.
