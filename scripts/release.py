@@ -169,7 +169,10 @@ def sha256(data):
 
 def test_steps(source):
     steps = [("tests-python", [sys.executable, "-m", "unittest", "discover", "-s", "tests"], source),
-             ("tests-go", ["go", "test", "-race", "./..."], source),
+             # -cpu bounds the race detector's OS threads. Every race check
+             # still runs; only the parallelism is capped, so a loaded build
+             # host does not starve the engine's timed dataplane tests.
+             ("tests-go", ["go", "test", "-race", "-cpu=2", "./..."], source),
              ("tests-cli", ["go", "test", "./..."], source / "cli"),
              ("tests-engine", ["go", "test", "./..."], source / "native/engine")]
     if shutil.which("node"):
