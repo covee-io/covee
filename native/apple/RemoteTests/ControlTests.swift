@@ -1,4 +1,6 @@
+import CoreMedia
 import Network
+import VideoToolbox
 import XCTest
 
 /// The control pipeline's promises, checked without a screen: the newest
@@ -253,6 +255,165 @@ final class ControlTests: XCTestCase {
         stream += slice
         let units = ControlVideoEncoder.splitAnnexB(Data(stream))
         XCTAssertEqual(units, [Data(vps), Data(sps), Data(slice)])
+    }
+
+    /// The encoder's two framings. On a headless Mac's virtual display the
+    /// hardware encoder hands back AVCC length prefixes with the parameter
+    /// sets only in the format description; reading that as Annex-B found no
+    /// NALs, dropped the frame without an answer, and the stream never began.
+    func testLengthPrefixedSplitsAVCCUnits() {
+        let vps: [UInt8] = [0x40, 0x01, 0x0C]
+        let sps: [UInt8] = [0x42, 0x01, 0x01, 0x00, 0x00, 0x1F]
+        let slice: [UInt8] = [0x26, 0x01, 0xAF, 0x00, 0x00, 0x03, 0x01]
+        var stream: [UInt8] = []
+        for unit in [vps, sps, slice] {
+            stream += [0, 0, 0, UInt8(unit.count)]
+            stream += unit
+        }
+        XCTAssertEqual(ControlVideoEncoder.splitLengthPrefixed(Data(stream)),
+                       [Data(vps), Data(sps), Data(slice)])
+        // A length that runs past the buffer ends the parse, not the app.
+        XCTAssertEqual(ControlVideoEncoder.splitLengthPrefixed(Data([0, 0, 0, 9, 0x26])), [])
+    }
+
+    /// An AVCC key frame converts to the wire form: slice data length-prefixed
+    /// and the VPS/SPS/PPS pulled from the format description. Real parameter
+    /// sets come from encoding one frame — fabricated ones CoreMedia rejects.
+    func testAVCCKeyFrameConvertsWithParameterSetsFromTheFormat() throws {
+        let description = try makeRealFormatDescription()
+        let expected = try parameterSetNALs(from: description)
+        let slice: [UInt8] = [0x26, 0x01, 0xAF, 0x09, 0x20, 0x40]
+        let raw: [UInt8] = [0, 0, 0, UInt8(slice.count)] + slice
+        let sample = try makeSample(raw: Data(raw), format: description, keyFrame: true)
+        let output = try XCTUnwrap(ControlVideoEncoder.convert(sample))
+        XCTAssertTrue(output.isKeyFrame)
+        XCTAssertEqual(output.data, Data([0, 0, 0, UInt8(slice.count)] + slice))
+        let sets = try XCTUnwrap(output.parameterSets)
+        XCTAssertEqual(ControlVideoEncoder.splitLengthPrefixed(sets), expected)
+    }
+
+    /// Annex-B input still converts to the same wire form it always did.
+    func testAnnexBKeyFrameStillConverts() throws {
+        let vps: [UInt8] = [0x40, 0x01, 0x0C]
+        let sps: [UInt8] = [0x42, 0x01, 0x01, 0x00, 0x00, 0x1F]
+        let pps: [UInt8] = [0x44, 0x01, 0xC1]
+        let slice: [UInt8] = [0x26, 0x01, 0xAF, 0x00, 0x00, 0x03, 0x01]
+        let raw: [UInt8] = [0, 0, 0, 1] + vps + [0, 0, 1] + sps + [0, 0, 0, 1] + pps + [0, 0, 0, 1] + slice
+        let sample = try makeSample(raw: Data(raw), format: nil, keyFrame: true)
+        let output = try XCTUnwrap(ControlVideoEncoder.convert(sample))
+        XCTAssertTrue(output.isKeyFrame)
+        XCTAssertEqual(output.data, Data([0, 0, 0, UInt8(slice.count)] + slice))
+        XCTAssertEqual(ControlVideoEncoder.splitLengthPrefixed(try XCTUnwrap(output.parameterSets)),
+                       [Data(vps), Data(sps), Data(pps)])
+    }
+
+    /// A 256–511 byte AVCC slice begins 00 00 01 — exactly an Annex-B start
+    /// code. The converter must read it as AVCC (it tiles the buffer), not
+    /// mis-split it into one bogus Annex-B unit; otherwise small key frames
+    /// are malformed and the receiver never decodes.
+    func testAVCCSliceThatLooksLikeAStartCodeStillConverts() throws {
+        let description = try makeRealFormatDescription()
+        // NAL body 298 bytes → AVCC length prefix 00 00 01 2A.
+        var body: [UInt8] = [0x26, 0x01]  // IDR slice header
+        body += [UInt8](repeating: 0x55, count: 296)
+        let length = body.count
+        let raw: [UInt8] = [0, 0, UInt8(length >> 8), UInt8(length & 0xFF)] + body
+        XCTAssertEqual(Array(raw.prefix(3)), [0, 0, 1]) // the ambiguity
+        let sample = try makeSample(raw: Data(raw), format: description, keyFrame: true)
+        let output = try XCTUnwrap(ControlVideoEncoder.convert(sample))
+        XCTAssertTrue(output.isKeyFrame)
+        XCTAssertEqual(output.data, Data(raw)) // one intact AVCC slice
+        XCTAssertNotNil(output.parameterSets)
+    }
+    /// Encodes one frame to obtain a genuine HEVC format description whose
+    /// VPS/SPS/PPS CoreMedia accepts. The encoder is healthy on every host;
+    /// this only borrows its parameter sets, not its framing.
+    private func makeRealFormatDescription() throws -> CMFormatDescription {
+        let box = FormatBox()
+        var session: VTCompressionSession?
+        let spec: [CFString: Any] = [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true]
+        XCTAssertEqual(VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: 64, height: 64,
+                                                  codecType: kCMVideoCodecType_HEVC,
+                                                  encoderSpecification: spec as CFDictionary,
+                                                  imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                                  outputCallback: { refcon, _, status, _, sample in
+            guard let refcon else { return }
+            let box = Unmanaged<FormatBox>.fromOpaque(refcon).takeUnretainedValue()
+            if status == noErr, let sample { box.format = CMSampleBufferGetFormatDescription(sample) }
+            box.done.signal()
+        }, refcon: Unmanaged.passUnretained(box).toOpaque(), compressionSessionOut: &session), noErr)
+        let compression = try XCTUnwrap(session)
+        VTSessionSetProperty(compression, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTCompressionSessionPrepareToEncodeFrames(compression)
+        var pixel: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pixel), noErr)
+        let buffer = try XCTUnwrap(pixel)
+        XCTAssertEqual(VTCompressionSessionEncodeFrame(compression, imageBuffer: buffer,
+                                                       presentationTimeStamp: .zero, duration: .invalid,
+                                                       frameProperties: [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary,
+                                                       sourceFrameRefcon: nil, infoFlagsOut: nil), noErr)
+        XCTAssertEqual(box.done.wait(timeout: .now() + 8), .success, "encoder produced no format description")
+        VTCompressionSessionInvalidate(compression)
+        return try XCTUnwrap(box.format)
+    }
+
+    /// Carries the one encoded frame's format description out of the
+    /// C callback; lives until the wait returns.
+    private final class FormatBox: @unchecked Sendable {
+        var format: CMFormatDescription?
+        let done = DispatchSemaphore(value: 0)
+    }
+
+    /// The format description's VPS/SPS/PPS as raw NAL units, in order.
+    private func parameterSetNALs(from description: CMFormatDescription) throws -> [Data] {
+        var count = 0
+        XCTAssertEqual(CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(description, parameterSetIndex: 0,
+                                                                          parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                                                                          parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil), noErr)
+        XCTAssertGreaterThanOrEqual(count, 3)
+        var units: [Data] = []
+        for index in 0..<count {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            XCTAssertEqual(CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(description, parameterSetIndex: index,
+                                                                              parameterSetPointerOut: &pointer, parameterSetSizeOut: &size,
+                                                                              parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil), noErr)
+            let start = try XCTUnwrap(pointer)
+            units.append(Data(bytes: start, count: size))
+        }
+        return units
+    }
+
+    /// Builds a CMSampleBuffer exactly as VideoToolbox delivers one: a block
+    /// buffer of NAL bytes plus an HEVC format description.
+    private func makeSample(raw: Data, format: CMFormatDescription?, keyFrame: Bool) throws -> CMSampleBuffer {
+        var block: CMBlockBuffer?
+        XCTAssertEqual(CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
+                                                          blockLength: raw.count, blockAllocator: kCFAllocatorDefault,
+                                                          customBlockSource: nil, offsetToData: 0,
+                                                          dataLength: raw.count, flags: 0, blockBufferOut: &block), noErr)
+        let unwrappedBlock = try XCTUnwrap(block)
+        XCTAssertEqual(raw.withUnsafeBytes { bytes in
+            CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: unwrappedBlock,
+                                          offsetIntoDestination: 0, dataLength: raw.count)
+        }, noErr)
+        var sample: CMSampleBuffer?
+        var size = raw.count
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        XCTAssertEqual(CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: unwrappedBlock,
+                                            dataReady: true, makeDataReadyCallback: nil, refcon: nil,
+                                            formatDescription: format, sampleCount: 1,
+                                            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                                            sampleSizeEntryCount: 1, sampleSizeArray: &size,
+                                            sampleBufferOut: &sample), noErr)
+        let wrapper = try XCTUnwrap(sample)
+        if !keyFrame, let array = CMSampleBufferGetSampleAttachmentsArray(wrapper, createIfNecessary: true),
+           CFArrayGetCount(array) > 0 {
+            let first = unsafeBitCast(CFArrayGetValueAtIndex(array, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(first, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return wrapper
     }
 
     func testNamedKeyCodesAreTheSameOnBothEnds() {

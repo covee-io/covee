@@ -107,13 +107,20 @@ final class ControlVideoEncoder {
             encoder.onOutput(.failure(NSError(domain: NSOSStatusErrorDomain, code: Int(status))))
             return
         }
-        guard let output = ControlVideoEncoder.convert(sampleBuffer) else { return }
+        // An unconvertible sample is still an answer: dropping it silently
+        // would leave the capture loop believing an encode is in flight
+        // forever, and no further frame would ever be encoded.
+        guard let output = ControlVideoEncoder.convert(sampleBuffer) else {
+            encoder.onOutput(.failure(NSError(domain: "io.covee.control.encoder", code: -1,
+                                              userInfo: [NSLocalizedDescriptionKey: "The encoder returned a frame Covee could not read."])))
+            return
+        }
         encoder.onOutput(.success(output))
     }
 
     /// CMSampleBuffer → one AVCC access unit (+ parameter sets on key frames),
     /// the form VideoToolbox on the phone decodes without reformatting.
-    private static func convert(_ sampleBuffer: CMSampleBuffer) -> Output? {
+    static func convert(_ sampleBuffer: CMSampleBuffer) -> Output? {
         guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
         var total = 0
         var dataPointer: UnsafeMutablePointer<Int8>?
@@ -131,23 +138,77 @@ final class ControlVideoEncoder {
             isKeyFrame = true
         }
 
-        // The encoder emits Annex-B start codes; AVCC wants a length prefix
-        // on each NAL unit. Parameter sets go out separately, once per key
-        // frame, so a joining receiver can build its format description.
+        // VideoToolbox hands back either framing: Annex-B start codes, or —
+        // on some hosts, e.g. headless Macs using a virtual display — AVCC
+        // length prefixes with the parameter sets only in the format
+        // description. The wire is always AVCC, so a joining receiver can
+        // build its format description from key frames alone.
+        // Decide the framing by which parse tiles the whole buffer, not by
+        // sniffing a prefix: an AVCC NAL of 256–511 bytes starts with 00 00 01
+        // and looks like an Annex-B start code, and an Annex-B parse of AVCC
+        // still returns one bogus unit. Length prefixes, however, only tile
+        // the buffer exactly when the data really is AVCC, so that is the
+        // test; an Annex-B stream falls through to the start-code parse.
+        let avccUnits = splitLengthPrefixed(raw)
+        let tiled = !avccUnits.isEmpty && avccUnits.reduce(0) { $0 + 4 + $1.count } == total
+        let units = tiled ? avccUnits : splitAnnexB(raw)
         var accessUnit = Data(capacity: total)
-        var parameterSets: Data?
-        for nal in splitAnnexB(raw) {
+        var inlineSets: Data?
+        for nal in units {
             guard let firstByte = nal.first else { continue }
             let type = (firstByte >> 1) & 0x3F
             if type >= 32 && type <= 34 {  // VPS, SPS, PPS
-                parameterSets = (parameterSets ?? Data()) + lengthPrefixed(nal)
+                inlineSets = (inlineSets ?? Data()) + lengthPrefixed(nal)
                 continue
             }
             accessUnit.append(lengthPrefixed(nal))
         }
         guard !accessUnit.isEmpty else { return nil }
+        var parameterSets = inlineSets
+        if isKeyFrame, parameterSets == nil,
+           let description = CMSampleBufferGetFormatDescription(sampleBuffer) {
+            parameterSets = formatDescriptionParameterSets(description)
+        }
         return Output(data: accessUnit, isKeyFrame: isKeyFrame,
                       parameterSets: isKeyFrame ? parameterSets : nil)
+    }
+
+    /// NAL units from a buffer of 4-byte big-endian length prefixes, the
+    /// AVCC framing VideoToolbox uses when it does not emit start codes.
+    static func splitLengthPrefixed(_ data: Data) -> [Data] {
+        var units: [Data] = []
+        var offset = 0
+        let bytes = [UInt8](data)
+        while offset + 4 <= bytes.count {
+            let length = Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16
+                | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])
+            offset += 4
+            guard length > 0, offset + length <= bytes.count else { break }
+            units.append(data.subdata(in: offset..<(offset + length)))
+            offset += length
+        }
+        return units
+    }
+
+    /// VPS, SPS, PPS from the format description, length-prefixed in order:
+    /// where the parameter sets live when the encoder emits AVCC.
+    private static func formatDescriptionParameterSets(_ description: CMFormatDescription) -> Data? {
+        var count = 0
+        guard CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(description, parameterSetIndex: 0,
+                                                                 parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                                                                 parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil) == noErr,
+              count > 0 else { return nil }
+        var sets = Data()
+        for index in 0..<count {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            guard CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(description, parameterSetIndex: index,
+                                                                     parameterSetPointerOut: &pointer, parameterSetSizeOut: &size,
+                                                                     parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+                  let pointer, size > 0 else { continue }
+            sets.append(lengthPrefixed(Data(bytes: pointer, count: size)))
+        }
+        return sets.isEmpty ? nil : sets
     }
 
     private static func lengthPrefixed(_ nal: Data) -> Data {
