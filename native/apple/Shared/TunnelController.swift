@@ -21,6 +21,11 @@ final class TunnelController: ObservableObject {
     @Published var configuration: ClientConfiguration
     /// The networks this device has connected to, for connecting without typing.
     @Published private(set) var savedNetworks: SavedNetworks
+    /// What the Mac's menu bar shows. It follows the state above but only
+    /// announces real changes: the menu must not rebuild on every status
+    /// poll, or SwiftUI's list machinery can crash during a rebuild storm.
+    let menu = MenuModel()
+    private var menuFollowers: [AnyCancellable] = []
 
     #if os(macOS)
     static let providerIdentifier = "io.covee.macos.tunnel"
@@ -145,6 +150,28 @@ final class TunnelController: ObservableObject {
                 await self?.refreshStatus()
             }
         }
+        // Anything the menu draws is drawn from the snapshot, refreshed when
+        // the state it depends on changes, kept only when it really differs.
+        let changes = objectWillChange.receive(on: DispatchQueue.main)
+        menuFollowers = [changes.sink { [weak self] _ in self?.refreshMenu() }]
+    }
+
+    /// Recomputes the menu's snapshot; assigns it only when it differs, so the
+    /// menu's view graph is left alone while status telemetry churns.
+    private func refreshMenu() {
+        let networks = listedNetworks.map {
+            MenuSnapshot.NetworkChoice(host: $0.host, controlURL: $0.controlURL, on: carries($0.controlURL))
+        }
+        let connections = self.connections
+        let titles = Dictionary(uniqueKeysWithValues: connections.map { ($0.controlURL, statusTitle(of: $0.controlURL)) })
+        let names = Dictionary(uniqueKeysWithValues: connections.map { ($0.controlURL, hostname(on: $0.controlURL)) })
+        let signIns = signIns.map { (network: $0.network.controlURL, host: $0.network.host, url: $0.url) }
+        let hint = connections.isEmpty ? URL(string: configuration.controlURL)?.host().flatMap { $0.isEmpty ? nil : $0 } : nil
+        let snapshot = MenuSnapshot(title: statusTitle, hostHint: hint, connected: connected, active: active,
+                                    busy: isBusy, changingExitNode: changingExitNode, gateway: usesGatewayRoutes,
+                                    connections: connections, deviceNames: names, networks: networks,
+                                    signIns: signIns, connectionTitles: titles)
+        menu.update(snapshot)
     }
 
     deinit {
@@ -580,7 +607,13 @@ final class TunnelController: ObservableObject {
                 providerStatus = .empty
                 return
             }
-            providerStatus = try JSONDecoder().decode(ProviderStatus.self, from: response)
+            let fresh = try JSONDecoder().decode(ProviderStatus.self, from: response)
+            // The extension answers every poll, but usually with the same
+            // status. @Published announces every assignment, and the menu
+            // bar rebuilds all its ForEach containers on each announcement —
+            // on some macOS versions that rebuild can crash. Only a real
+            // change republishes.
+            ProviderStatus.assignStatus(&providerStatus, to: fresh)
             failedStatusReplies = 0
             noteNetworks()
             await matchOnDemandToConnection()
