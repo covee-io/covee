@@ -121,5 +121,39 @@ class TestFlightTests(unittest.TestCase):
                 release.check_app_store_entitlements(self.good("io.covee.ios"), {**self.good("io.covee.ios.tunnel"), **change}, TEAM)
 
 
+class AuthKeyTests(unittest.TestCase):
+    """The API key comes from the environment, never from the repository:
+    notarization and upload must work headless, without Xcode's sign-in."""
+
+    def test_flags_carry_the_environment_key(self):
+        import os
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as home:
+            keys = Path(home) / ".appstoreconnect" / "private_keys"
+            keys.mkdir(parents=True)
+            (keys / "AuthKey_ABC123XYZ9.p8").write_text("key")
+            with mock.patch.dict(os.environ, {"ASC_KEY_ID": "ABC123XYZ9", "ASC_ISSUER_ID": "issuer-1"}), \
+                 mock.patch.object(Path, "home", return_value=Path(home)):
+                flags = release.auth_key_flags()
+            self.assertEqual(flags, ["-authenticationKeyPath", str(keys / "AuthKey_ABC123XYZ9.p8"),
+                                     "-authenticationKeyID", "ABC123XYZ9", "-authenticationKeyIssuerID", "issuer-1"])
+
+    def test_without_the_environment_key_the_flag_list_is_empty(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(release.auth_key_flags(), [])
+
+    def test_a_named_key_without_its_file_is_refused(self):
+        import os
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch.dict(os.environ, {"ASC_KEY_ID": "MISSING0000", "ASC_ISSUER_ID": "issuer-1"}), \
+                 mock.patch.object(Path, "home", return_value=Path(home)):
+                with self.assertRaises(release.ReleaseError):
+                    release.auth_key_flags()
+
 if __name__ == "__main__":
     unittest.main()

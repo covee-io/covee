@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Sign and install the Covee apps through the Apple account signed in to Xcode.
+"""Sign and install the Covee apps through the team's App Store Connect API key.
 
 Mac (`macos`): sign, notarize and optionally install. iPhone (`ios`): sign for
 development and install on a connected iPhone (see the end of this text).
 
-It needs no local Developer ID certificate or notary keychain profile, only
-the Apple account signed in to Xcode:
+It needs a local Developer ID certificate and the team's App Store Connect
+API key, read from the environment: ASC_KEY_ID and ASC_ISSUER_ID, with the
+key file at ~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8. Apple's
+notary service and App Store Connect then need no Xcode sign-in at all;
+without the key, Apple's steps fall back to the account signed in to Xcode:
 
 1. Archive with Xcode-managed development signing. The -development
    entitlements stand in because development profiles do not offer the
@@ -25,7 +28,7 @@ the Apple account signed in to Xcode:
 TestFlight (`testflight`): archive the iPhone app, export it for App Store
 Connect with Xcode-managed distribution signing, check the signature,
 entitlements and privacy manifests, and with --upload send it to App Store
-Connect through the same Xcode account. The app must already exist in App
+Connect through the same API key. The app must already exist in App
 Store Connect with bundle ID io.covee.ios.
 
 For the iPhone, the app is built with Xcode-managed development signing for the
@@ -42,6 +45,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -141,6 +145,21 @@ def check_ios_entitlements(app, extension, team):
 
 def export_options(team):
     return {"method": "developer-id", "destination": "upload", "signingStyle": "automatic", "teamID": team}
+
+
+def auth_key_flags():
+    """xcodebuild's API-key flags from ASC_KEY_ID / ASC_ISSUER_ID in the
+    environment. Uploading and notarizing then work headless, on any host
+    with the key, instead of depending on a sign-in inside Xcode that can
+    expire between builds."""
+    key, issuer = os.environ.get("ASC_KEY_ID"), os.environ.get("ASC_ISSUER_ID")
+    if not key or not issuer:
+        return []
+    path = Path.home() / ".appstoreconnect/private_keys" / f"AuthKey_{key}.p8"
+    if not path.is_file():
+        raise ReleaseError(f"ASC_KEY_ID is {key} but its key file is missing: {path}")
+    return ["-authenticationKeyPath", str(path), "-authenticationKeyID", key,
+            "-authenticationKeyIssuerID", issuer]
 
 
 def build_number(now):
@@ -291,7 +310,7 @@ def release_testflight(args):
         options = out / "options-export.plist"
         options.write_bytes(plistlib.dumps(app_store_options(args.team, "export")))
         rel.run("export", ["xcodebuild", "-exportArchive", "-archivePath", str(archive), "-exportOptionsPlist", str(options),
-                           "-exportPath", str(out / "export"), "-allowProvisioningUpdates"])
+                           "-exportPath", str(out / "export"), "-allowProvisioningUpdates"] + auth_key_flags())
         ipa = out / "export/Covee.ipa"
         rel.run("unpack", ["ditto", "-x", "-k", str(ipa), str(out / "ipa")])
         app = out / "ipa/Payload" / APP_NAME
@@ -314,7 +333,7 @@ def release_testflight(args):
             options = out / "options-upload.plist"
             options.write_bytes(plistlib.dumps(app_store_options(args.team, "upload")))
             rel.run("upload", ["xcodebuild", "-exportArchive", "-archivePath", str(archive), "-exportOptionsPlist", str(options),
-                               "-exportPath", str(out / "upload"), "-allowProvisioningUpdates"])
+                               "-exportPath", str(out / "upload"), "-allowProvisioningUpdates"] + auth_key_flags())
             rel.receipt["uploaded"] = True
         rel.receipt["status"] = "passed"
         print(f"Covee {info.get('CFBundleShortVersionString')} ({build}) for the App Store is signed"
@@ -354,7 +373,7 @@ def release(args):
         options.write_bytes(plistlib.dumps(export_options(args.team)))
         rel.run("upload-for-notarization", ["xcodebuild", "-exportArchive", "-archivePath", str(archive),
                                             "-exportOptionsPlist", str(options), "-exportPath", str(out / "upload"),
-                                            "-allowProvisioningUpdates"])
+                                            "-allowProvisioningUpdates"] + auth_key_flags())
         deadline = time.monotonic() + NOTARY_WAIT_SECONDS
         attempt = 0
         while True:
