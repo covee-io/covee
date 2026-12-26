@@ -379,7 +379,7 @@ def release(args):
         while True:
             attempt += 1
             code, text = rel.run(f"export-notarized-{attempt}", ["xcodebuild", "-exportNotarizedApp", "-archivePath", str(archive),
-                                                                 "-exportPath", str(out / "notarized")], check=False)
+                                                                 "-exportPath", str(out / "notarized")] + auth_key_flags(), check=False)
             if code == 0:
                 break
             if "processing" not in text and "not ready" not in text:
