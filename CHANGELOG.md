@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6 (2026-12-27)
+
+- **Redesigned Devices gallery on Mac, iPhone and iPad**: devices appear as frosted glass tiles with tailored hardware illustrations, live status dots, role badges (exit nodes, subnet routes, relayed connections and network SSH), a Grid/List toggle, sorting (online first or by name), search and network filters, and one-tap quick actions from each tile's menu.
+- **Redesigned device detail sheet**: tapping any device opens a clean action sheet with live readiness indicators for Mac control, terminal and screen sharing, direct/relayed path status, and tap-to-copy addresses.
+- **Unified visual polish**: Network and Settings share the same translucent bay-tinted backdrop and frosted panels across Mac and iPhone, with tap-to-copy overlay addresses and an online device count in the Mac sidebar.
+
 ## 0.2.2 (2026-12-25)
 
 - Pairing works when you are away from the Mac: the phone signs in once with the Mac's **user name and password** — the same account as its login window — over the encrypted network, and is remembered after that. Allow on the Mac stays as the tap when you are there; the pairing code stays as a spare. Wrong names or passwords are answered alike, and repeated failures have to wait, like any login.

@@ -6,7 +6,7 @@ enum ClientPage: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .network: return "network"
-        case .devices: return "desktopcomputer"
+        case .devices: return "square.grid.2x2"
         case .settings: return "gearshape"
         }
     }
@@ -23,27 +23,65 @@ struct ClientRootView: View {
     @ObservedObject var navigation: ClientNavigation
     @State private var enrollmentKey = ""
 
+    private var fleetCounts: (online: Int, total: Int) {
+        DeviceCatalog.counts(in: controller.connections.running)
+    }
+
     var body: some View {
-        pages.sheet(isPresented: $navigation.addingNetwork) {
-            NetworkSheet(controller: controller, editing: nil) { navigation.page = .network }
-        }
+        pages
+            .tint(Color.coveeAccent)
+            .sheet(isPresented: $navigation.addingNetwork) {
+                NetworkSheet(controller: controller, editing: nil) { navigation.page = .network }
+            }
     }
 
     @ViewBuilder private var pages: some View {
         #if os(macOS)
         NavigationSplitView {
-            List(ClientPage.allCases, selection: $navigation.page) { page in
-                Label(page.rawValue, systemImage: page.symbol).tag(page)
+            List(ClientPage.allCases, selection: $navigation.page) { item in
+                HStack {
+                    Label(item.rawValue, systemImage: item.symbol)
+                    Spacer()
+                    if item == .devices && controller.connected && fleetCounts.total > 0 {
+                        Text("\(fleetCounts.online)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Color.coveeMuted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.primary.opacity(0.08), in: Capsule())
+                    }
+                }
+                .tag(item)
             }
             .navigationTitle("Covee")
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190)
+            .navigationSplitViewColumnWidth(min: 184, ideal: 204)
             .tint(Color.coveeAccent)
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 8) {
-                    Circle().fill(controller.connected ? Color.coveeSuccess : Color.coveeMuted).frame(width: 7, height: 7)
-                    Text(controller.statusTitle).font(.caption).foregroundStyle(Color.coveeMuted)
-                    Spacer()
-                }.padding()
+                HStack(spacing: 9) {
+                    CoveeStatusDot(
+                        state: controller.connected ? .online : (controller.active ? .pending : .offline),
+                        size: 9
+                    )
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(controller.statusTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.coveeInk)
+                        if let host = controller.connections.running.first?.host {
+                            Text(controller.connections.running.count > 1
+                                 ? "\(controller.connections.running.count) networks"
+                                 : host)
+                                .font(.caption2)
+                                .foregroundStyle(Color.coveeMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .coveePanel(14)
+                .padding(10)
             }
         } detail: {
             page(navigation.page ?? .network)
@@ -66,9 +104,11 @@ struct ClientRootView: View {
             NetworkView(controller: controller, navigation: navigation, enrollmentKey: $enrollmentKey)
         case .devices:
             #if os(macOS)
-            NavigationStack { DevicesView(controller: controller) }
+            NavigationStack {
+                DevicesView(controller: controller) { navigation.page = .network }
+            }
             #else
-            DevicesView(controller: controller)
+            DevicesView(controller: controller) { navigation.page = .network }
             #endif
         case .settings:
             SettingsView(controller: controller)
@@ -80,91 +120,199 @@ private struct NetworkView: View {
     @ObservedObject var controller: TunnelController
     @ObservedObject var navigation: ClientNavigation
     @Binding var enrollmentKey: String
+    @State private var copiedIP: String?
+    @State private var copiedTask: Task<Void, Never>?
 
     /// The first network is entered right here; after that they are listed.
     private var firstNetwork: Bool { !controller.active && controller.savedNetworks.networks.isEmpty }
 
     var body: some View {
         CoveePage {
-                HStack(alignment: .top, spacing: 16) {
-                    Image(systemName: controller.connected ? "checkmark.shield.fill" : "network")
-                        .font(.system(size: 30, weight: .medium))
-                        .foregroundStyle(controller.connected ? Color.coveeSuccess : Color.coveeAccent)
-                        .frame(width: 60, height: 60)
-                        .background((controller.connected ? Color.coveeSuccessSoft : Color.coveeAccent.opacity(0.1)),
-                                    in: RoundedRectangle(cornerRadius: CoveeTheme.cardRadius))
-                        .overlay(RoundedRectangle(cornerRadius: CoveeTheme.cardRadius).strokeBorder(Color.coveeRule, lineWidth: 1))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(controller.statusTitle).font(.largeTitle.bold()).foregroundStyle(Color.coveeInk)
-                        Text(statusDetail).coveeDetail()
-                    }
-                    Spacer(minLength: 0)
-                }
-                if firstNetwork {
-                    CoveeCard("Your network", systemImage: "network") {
-                        ConfigurationFields(address: $controller.configuration.controlURL, hostname: $controller.configuration.hostname, enrollmentKey: $enrollmentKey)
+            heroCard
+
+            if firstNetwork {
+                CoveeCard("Your network", systemImage: "network") {
+                    ConfigurationFields(address: $controller.configuration.controlURL, hostname: $controller.configuration.hostname, enrollmentKey: $enrollmentKey)
+                        .disabled(controller.isBusy)
+                    HStack(spacing: 12) {
+                        Button("Connect", systemImage: "arrow.right.circle.fill") { startConnection() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
                             .disabled(controller.isBusy)
+                            .coveeTouchTarget()
+                        if controller.isBusy {
+                            ProgressView().controlSize(.small).accessibilityLabel("Preparing connection")
+                        }
                     }
-                } else {
-                    NetworksSection(controller: controller, navigation: navigation)
                 }
-                HStack {
-                    if controller.active {
-                        Button(controller.connections.count > 1 ? "Disconnect from all" : "Disconnect", systemImage: "stop.circle") { Task { await controller.disconnect() } }
-                            .buttonStyle(.bordered).disabled(controller.isBusy).coveeTouchTarget()
-                    } else if firstNetwork {
-                        Button("Connect", systemImage: "arrow.right.circle") { startConnection() }
-                            .buttonStyle(.borderedProminent).disabled(controller.isBusy).coveeTouchTarget()
-                    }
-                    if controller.isBusy { ProgressView().controlSize(.small).accessibilityLabel("Preparing connection") }
-                }.controlSize(.large)
-                let several = controller.connections.count > 1
-                ForEach(controller.signIns) { signIn in
-                    CoveeCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label {
-                                Text(several ? "Complete sign in to \(signIn.network.host)" : "Complete sign in").font(.headline).foregroundStyle(Color.coveeInk)
-                            } icon: {
-                                Image(systemName: "person.crop.circle.badge.checkmark").foregroundStyle(Color.coveeAccent)
-                            }
-                            Text("Your coordinator needs you to approve this device. Return here after signing in.")
+            } else {
+                NetworksSection(controller: controller, navigation: navigation)
+            }
+
+            let several = controller.connections.count > 1
+            ForEach(controller.signIns) { signIn in
+                CoveeCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            CoveeServiceBadge(style: .shield, size: 34)
+                            Text(several ? "Complete sign in to \(signIn.network.host)" : "Complete sign in")
+                                .font(.headline)
+                                .foregroundStyle(Color.coveeInk)
+                        }
+                        Text("Your coordinator needs you to approve this device. Return here after signing in.")
+                            .coveeDetail()
+                        Link("Open coordinator sign in", destination: signIn.url)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .coveeTouchTarget()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .overlay(RoundedRectangle(cornerRadius: CoveeTheme.cardRadius, style: .continuous).strokeBorder(Color.coveeAccent.opacity(0.45), lineWidth: 1.5))
+            }
+
+            OperationFeedback(controller: controller)
+
+            if controller.connected {
+                ForEach(controller.connections.running) { connection in
+                    thisDeviceCard(connection, several: several)
+                }
+                ExitNodeSection(controller: controller)
+                ForEach(controller.connections.running) { connection in
+                    if let console = connection.status.consoleURL {
+                        CoveeCard(several ? "Manage \(connection.host)" : "Manage network", systemImage: "slider.horizontal.3") {
+                            Text("Open this network's admin console. Only devices connected to the network can reach it.")
                                 .coveeDetail()
-                            Link("Open coordinator sign in", destination: signIn.url).buttonStyle(.borderedProminent).controlSize(.large).coveeTouchTarget()
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .overlay(RoundedRectangle(cornerRadius: CoveeTheme.cardRadius).strokeBorder(Color.coveeAccent.opacity(0.45), lineWidth: 1))
-                }
-                OperationFeedback(controller: controller)
-                if controller.connected {
-                    ForEach(controller.connections.running) { connection in
-                        CoveeCard(several ? "This device on \(connection.host)" : "This device", systemImage: "desktopcomputer") {
-                            VStack(alignment: .leading, spacing: 12) {
-                                LabeledContent("Name", value: controller.hostname(on: connection.controlURL))
-                                ForEach(connection.status.ips, id: \.self) { ip in
-                                    LabeledContent("Overlay address") { Text(ip).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
-                                }
-                                LabeledContent("Visible devices", value: "\(connection.status.peers.count)")
-                                if connection.standIns == true {
-                                    Text("Some of this network's devices have addresses that another network you are connected to also uses. This device reaches them at other addresses, shown under Devices; their names work as always.")
-                                        .coveeNote()
-                                }
-                            }
-                        }
-                    }
-                    ExitNodeSection(controller: controller)
-                    ForEach(controller.connections.running) { connection in
-                        if let console = connection.status.consoleURL {
-                            CoveeCard(several ? "Manage \(connection.host)" : "Manage network", systemImage: "slider.horizontal.3") {
-                                Text("Open this network's admin console. Only devices connected to the network can reach it.")
-                                    .coveeDetail()
-                                Link("Manage network", destination: console).buttonStyle(.borderedProminent).controlSize(.large).coveeTouchTarget()
-                            }
+                            Link("Manage network", destination: console)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .coveeTouchTarget()
                         }
                     }
                 }
+            }
         }
         .navigationTitle("Network")
+    }
+
+    private var heroCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
+                CoveeServiceBadge(style: controller.connected ? .connected : .network, size: 58)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(controller.statusTitle)
+                            .font(.title2.bold())
+                            .foregroundStyle(Color.coveeInk)
+                        CoveePill(
+                            text: controller.connected ? "Encrypted" : (controller.active ? "Starting" : "Offline"),
+                            symbol: controller.connected ? "lock.fill" : "circle.fill",
+                            color: controller.connected ? .coveeSuccess : (controller.active ? .orange : .coveeMuted)
+                        )
+                    }
+                    Text(statusDetail).coveeDetail()
+                }
+                Spacer(minLength: 0)
+            }
+
+            if controller.active {
+                HStack(spacing: 12) {
+                    Button(
+                        controller.connections.count > 1 ? "Disconnect from all" : "Disconnect",
+                        systemImage: "stop.circle"
+                    ) {
+                        Task { await controller.disconnect() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(controller.isBusy)
+                    .coveeTouchTarget()
+
+                    if controller.connected {
+                        let counts = DeviceCatalog.counts(in: controller.connections.running)
+                        Button {
+                            navigation.page = .devices
+                        } label: {
+                            Label(
+                                counts.total == 1 ? "1 device" : "\(counts.online) of \(counts.total) devices online",
+                                systemImage: "square.grid.2x2"
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .coveeTouchTarget()
+                    }
+
+                    if controller.isBusy {
+                        ProgressView().controlSize(.small).accessibilityLabel("Preparing connection")
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .coveePanel(26)
+    }
+
+    private func thisDeviceCard(_ connection: NetworkConnection, several: Bool) -> some View {
+        CoveeCard(several ? "This device on \(connection.host)" : "This device", systemImage: "desktopcomputer") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(controller.hostname(on: connection.controlURL))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.coveeInk)
+                    Spacer()
+                    CoveePill(
+                        text: "\(connection.status.peers.count) visible",
+                        symbol: "square.grid.2x2",
+                        color: .coveeAccent
+                    )
+                }
+                VStack(spacing: 0) {
+                    ForEach(Array(connection.status.ips.enumerated()), id: \.element) { index, ip in
+                        if index > 0 { Divider().padding(.leading, 12) }
+                        let justCopied = copiedIP == ip
+                        Button { copyIP(ip) } label: {
+                            HStack(spacing: 10) {
+                                Text(connection.status.ips.count > 1 ? (ip.contains(":") ? "Overlay IPv6" : "Overlay IPv4") : "Overlay address")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.coveeMuted)
+                                Spacer()
+                                Text(ip)
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundStyle(Color.coveeInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Image(systemName: justCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(justCopied ? Color.coveeSuccess : Color.coveeMuted.opacity(0.75))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Overlay address \(ip)")
+                        .accessibilityHint("Copies to clipboard")
+                    }
+                }
+                .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if connection.standIns == true {
+                    Text("Some of this network's devices have addresses that another network you are connected to also uses. This device reaches them at other addresses, shown under Devices; their names work as always.")
+                        .coveeNote()
+                }
+            }
+        }
+    }
+
+    private func copyIP(_ ip: String) {
+        CoveeClipboard.copy(ip)
+        copiedIP = ip
+        copiedTask?.cancel()
+        copiedTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copiedIP = nil }
+        }
     }
 
     private var statusDetail: String {
@@ -178,6 +326,7 @@ private struct NetworkView: View {
         if controller.active { return "Waiting for the network extension and \(host)." }
         return firstNetwork ? "Connect this device to your own coordinator." : "Choose a network to connect to."
     }
+
     private func startConnection() {
         let transientKey = enrollmentKey
         enrollmentKey = ""
@@ -200,6 +349,7 @@ private struct NetworksSection: View {
                     let title = controller.statusTitle(of: network.controlURL)
                     let running = controller.connection(network.controlURL)?.status.engineRunning == true
                     HStack(spacing: 12) {
+                        CoveeStatusDot(state: inUse ? (running ? .online : .pending) : .offline, size: 9)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(network.host).font(.body.weight(.semibold)).foregroundStyle(Color.coveeInk)
                             Text([network.suffix, "as " + network.hostname].compactMap { $0 }.joined(separator: " · "))
@@ -218,7 +368,7 @@ private struct NetworksSection: View {
                                 .coveeTouchTarget()
                         } else {
                             Button("Connect") { Task { await controller.connect(to: network) } }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.borderedProminent)
                                 .accessibilityLabel("Connect to \(network.host)")
                                 .coveeTouchTarget()
                         }
@@ -237,7 +387,7 @@ private struct NetworksSection: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(inUse ? "\(network.host), \(title)" : network.host)
                     if index < controller.listedNetworks.count - 1 {
-                        Rectangle().fill(Color.coveeRule).frame(height: 1)
+                        Divider()
                     }
                 }
                 Divider().padding(.top, 4)
@@ -274,27 +424,42 @@ private struct NetworkSheet: View {
     @State private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(editing == nil ? "Add a network" : "Change device name").font(.title2.bold()).foregroundStyle(Color.coveeInk)
-            if let editing {
-                Text("How this device appears on \(editing.host), from the next time it connects.").coveeDetail()
-                ConfigurationFields(hostname: $hostname)
-            } else {
-                Text(controller.active ? "Enter the address your network's admin gave you. The networks you are connected to stay connected." : "Enter the address your network's admin gave you.")
-                    .coveeDetail()
-                ConfigurationFields(address: $address, hostname: $hostname, enrollmentKey: $enrollmentKey)
+        ZStack {
+            CoveeBackdrop(quiet: true)
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 12) {
+                    CoveeServiceBadge(style: .network, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(editing == nil ? "Add a network" : "Change device name")
+                            .font(.title2.bold())
+                            .foregroundStyle(Color.coveeInk)
+                        if let editing {
+                            Text("How this device appears on \(editing.host), from the next time it connects.").coveeDetail()
+                        } else {
+                            Text(controller.active
+                                 ? "Enter the address your network's admin gave you. The networks you are connected to stay connected."
+                                 : "Enter the address your network's admin gave you.")
+                                .coveeDetail()
+                        }
+                    }
+                }
+                if editing != nil {
+                    ConfigurationFields(hostname: $hostname)
+                } else {
+                    ConfigurationFields(address: $address, hostname: $hostname, enrollmentKey: $enrollmentKey)
+                }
+                if let problem {
+                    Text(problem).font(.callout).foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(editing == nil ? "Connect" : "Save") { submit() }
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                }.controlSize(.large)
             }
-            if let problem {
-                Text(problem).font(.callout).foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(editing == nil ? "Connect" : "Save") { submit() }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }.controlSize(.large)
+            .padding(24)
         }
-        .padding(24)
         .tint(Color.coveeAccent)
         #if os(macOS)
         .frame(width: 480)
@@ -480,9 +645,24 @@ private struct SettingsView: View {
             ControlSettings()
             #endif
             RemoteAccessSettings(hostname: controller.configuration.hostname)
-            Button("Open-source software") { showsAcknowledgements = true }
-                .buttonStyle(.borderless)
-                .coveeTouchTarget()
+            Button {
+                showsAcknowledgements = true
+            } label: {
+                HStack {
+                    Label("Open-source software", systemImage: "doc.text")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.coveeInk)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(CoveePress())
+            .coveePanel(20)
         }
         .navigationTitle("Settings")
         .sheet(isPresented: $showsAcknowledgements) { AcknowledgementsView { showsAcknowledgements = false } }
@@ -528,10 +708,11 @@ private struct ControlSettings: View {
             // leads with an accent border and a prominent Allow.
             if host.enabled, let asking = host.pairingRequest {
                 CoveeCard {
-                    Label {
-                        Text("\(asking) wants to control this Mac.").font(.headline).foregroundStyle(Color.coveeInk)
-                    } icon: {
-                        Image(systemName: "iphone.gen3.radiowaves.left.and.right").foregroundStyle(Color.coveeAccent)
+                    HStack(spacing: 12) {
+                        CoveeServiceBadge(style: .control, size: 36)
+                        Text("\(asking) wants to control this Mac.")
+                            .font(.headline)
+                            .foregroundStyle(Color.coveeInk)
                     }
                     HStack(spacing: 10) {
                         Button("Allow") { host.allowPairing() }
@@ -542,7 +723,7 @@ private struct ControlSettings: View {
                     Text("Allowing hands this phone the pairing key over the network; nothing to type.")
                         .coveeNote()
                 }
-                .overlay(RoundedRectangle(cornerRadius: CoveeTheme.cardRadius).strokeBorder(Color.coveeAccent, lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: CoveeTheme.cardRadius, style: .continuous).strokeBorder(Color.coveeAccent, lineWidth: 2))
             }
             CoveeCard("Remote control of this Mac", systemImage: "iphone") {
                 Toggle("Let my iPhone or iPad control this Mac", isOn: Binding(
@@ -607,7 +788,7 @@ private struct RemoteAccessSettings: View {
         CoveeCard("Terminal and screen sharing", systemImage: "terminal") {
             Text("Open a device under Devices to start a terminal on it or share its screen. Covee signs in over SSH with a key made on this device and kept in its Secure Enclave, where it has one. Servers running Tailscale SSH let you in with your network identity instead.")
                 .coveeDetail()
-            Button(copied ? "Copied" : "Copy Covee's SSH key", systemImage: "key") { copyKey() }
+            Button(copied ? "Copied" : "Copy Covee's SSH key", systemImage: copied ? "checkmark" : "key") { copyKey() }
                 .buttonStyle(.bordered)
                 .coveeTouchTarget()
             Text("Add it to ~/.ssh/authorized_keys on a device to sign in without a password. Covee can also install it for you after you sign in once with a password.")
@@ -619,12 +800,7 @@ private struct RemoteAccessSettings: View {
     private func copyKey() {
         do {
             let line = try SSHIdentity.authorizedKeysLine(deviceName: hostname.isEmpty ? "device" : hostname)
-            #if os(iOS)
-            UIPasteboard.general.string = line
-            #else
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(line, forType: .string)
-            #endif
+            CoveeClipboard.copy(line)
             copied = true
             problem = nil
         } catch {
@@ -669,16 +845,21 @@ private struct ConnectionHistoryView: View {
         if let history = status.history, !history.isEmpty {
             CoveeCard("Connection history", systemImage: "clock.arrow.circlepath") {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(history.reversed()) { event in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(event.date?.formatted(date: .abbreviated, time: .shortened) ?? event.at)
-                                .font(.caption).foregroundStyle(Color.coveeMuted)
-                            Text(event.text).font(.callout).foregroundStyle(Color.coveeInk2).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                     if let memory = status.memoryMB {
-                        Text("Covee’s network extension uses \(memory) MB of memory now.")
-                            .coveeNote()
+                        CoveePill(text: "\(memory) MB memory", symbol: "memorychip", color: .coveeMuted)
+                    }
+                    ForEach(history.reversed()) { event in
+                        HStack(alignment: .top, spacing: 10) {
+                            Circle()
+                                .fill(Color.coveeAccent.opacity(0.75))
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 6)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(event.date?.formatted(date: .abbreviated, time: .shortened) ?? event.at)
+                                    .font(.caption).foregroundStyle(Color.coveeMuted)
+                                Text(event.text).font(.callout).foregroundStyle(Color.coveeInk2).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
             }
@@ -689,80 +870,20 @@ private struct ConnectionHistoryView: View {
 private struct OperationFeedback: View {
     @ObservedObject var controller: TunnelController
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let message = controller.operationMessage {
-                Label(message, systemImage: "info.circle").foregroundStyle(Color.coveeMuted).fixedSize(horizontal: false, vertical: true)
+        if controller.operationMessage != nil || controller.errorMessage != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                if let message = controller.operationMessage {
+                    Label(message, systemImage: "info.circle").foregroundStyle(Color.coveeMuted).fixedSize(horizontal: false, vertical: true)
+                }
+                if let error = controller.errorMessage {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Error: \(error)")
+                }
             }
-            if let error = controller.errorMessage {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Color.coveeError).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Error: \(error)")
-            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .coveePanel(20)
         }
-    }
-}
-
-private struct DevicesView: View {
-    @ObservedObject var controller: TunnelController
-    var body: some View {
-        let networks = controller.connections.running
-        Group {
-            if !controller.connected {
-                ContentUnavailableView("Connect to see devices", systemImage: "network", description: Text("Devices appear after the network extension has connected to your coordinator."))
-            } else if networks.allSatisfy({ $0.status.peers.isEmpty }) {
-                ContentUnavailableView("No visible devices", systemImage: "desktopcomputer", description: Text("Your coordinator has not shared any other devices with this device."))
-            } else {
-                List {
-                    ForEach(networks) { network in
-                        // Each network's devices under its name, when there are several.
-                        if networks.count > 1 {
-                            Section(network.host) { rows(network) }
-                        } else {
-                            rows(network)
-                        }
-                    }
-                }
-                .refreshable { await controller.refreshStatus() }
-            }
-        }.navigationTitle("Devices")
-    }
-
-    @ViewBuilder private func rows(_ network: NetworkConnection) -> some View {
-        if network.status.peers.isEmpty {
-            Text("No visible devices").foregroundStyle(.secondary)
-        }
-        ForEach(network.status.peers) { peer in
-            NavigationLink { DeviceDetailView(network: network.controlURL, peerID: peer.id, controller: controller) } label: { DeviceRow(peer: peer) }
-        }
-    }
-}
-
-private struct DeviceRow: View {
-    let peer: PeerStatus
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: peer.os?.lowercased() == "ios" ? "iphone" : "desktopcomputer").foregroundStyle(Color.coveeMuted).frame(width: 28)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(peer.name).font(.headline)
-                Text(peer.ips.joined(separator: " · ")).font(.system(.caption, design: .monospaced)).foregroundStyle(Color.coveeMuted)
-                if !peer.subnetRoutes.isEmpty {
-                    Text("Local networks: " + peer.subnetRoutes.joined(separator: " · ")).font(.system(.caption, design: .monospaced)).foregroundStyle(Color.coveeMuted)
-                }
-                if peer.exitNode == true {
-                    Label("Exit node in use", systemImage: "globe").font(.caption).foregroundStyle(Color.coveeMuted)
-                } else if peer.offersExitNode {
-                    Label("Offers an exit node", systemImage: "globe").font(.caption).foregroundStyle(Color.coveeMuted)
-                }
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 3) {
-                CoveePill(text: peer.online ? "Online" : "Offline",
-                          symbol: peer.online ? "circle.fill" : "circle",
-                          color: peer.online ? .coveeSuccess : .coveeMuted)
-                if peer.online, peer.isRelayed {
-                    Text("Relayed").font(.caption2).foregroundStyle(Color.coveeMuted)
-                }
-            }
-        }.padding(.vertical, 8)
     }
 }
