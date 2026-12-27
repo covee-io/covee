@@ -225,6 +225,11 @@ func (f *fakeCA) Obtain(_ context.Context, hosts []string, account []byte, _ dns
 // sent to patched.
 func graph(t *testing.T, patched func(map[string]any)) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Unrelated local port scanners (e.g. GET /v1/models) carry no bearer token.
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		body := map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
