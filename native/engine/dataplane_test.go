@@ -94,7 +94,7 @@ func TestEncryptedPacketFlowBetweenRealEngines(t *testing.T) {
 		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
 		MagicDNSDomain: "covee.test", Logf: logger.Discard,
 	}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	settingsApplied := make(chan networkSettings, 32)
 	start := func(name string) *engine { return startTestEngine(t, control, name, settingsApplied) }
@@ -286,7 +286,7 @@ func TestADeviceReachedThroughTheRelayIsReportedAsRelayed(t *testing.T) {
 		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
 		MagicDNSDomain: "covee.test", Logf: logger.Discard,
 	}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	a := startTestEngine(t, control, "apple-relayed-a", make(chan networkSettings, 64))
 	b := startTestEngine(t, control, "apple-relayed-b", make(chan networkSettings, 64))
@@ -317,7 +317,7 @@ func TestEnrollmentProfilePersistenceFailureStopsRealEngine(t *testing.T) {
 	t.Cleanup(func() { netns.SetEnabled(true) })
 	derpMap := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
 	control := &testcontrol.Server{DERPMap: derpMap, Logf: logger.Discard}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	var mu sync.Mutex
 	var durable map[string][]byte
@@ -442,7 +442,7 @@ func TestExitNodeIsOfferedChosenRefusedAndCleared(t *testing.T) {
 		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
 		MagicDNSDomain: "covee.test", Logf: logger.Discard,
 	}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	settings := make(chan networkSettings, 64)
 	a := startTestEngine(t, control, "apple-exit-client", settings)
@@ -573,7 +573,7 @@ func TestThisDeviceOffersAndRelaysAsExitNode(t *testing.T) {
 		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
 		MagicDNSDomain: "covee.test", Logf: logger.Discard,
 	}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	a := startTestEngine(t, control, "apple-exit-user", make(chan networkSettings, 64))
 	b := startTestEngine(t, control, "apple-mac-exit-node", make(chan networkSettings, 64))
@@ -693,7 +693,7 @@ func TestANewCoordinatorAddressKeepsTheDeviceAndItsSignIn(t *testing.T) {
 	t.Cleanup(func() { netns.SetEnabled(true) })
 	derpMap := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
 	control := &testcontrol.Server{DERPMap: derpMap, Logf: logger.Discard}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	var mu sync.Mutex
 	var saved []byte

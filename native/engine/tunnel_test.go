@@ -41,7 +41,7 @@ type testNetwork struct {
 // coordinator, which panics on a path it does not know.
 func onlyControl(control http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "models") {
+		if r.URL.Path == "/info" || strings.Contains(r.URL.Path, "models") {
 			http.NotFound(w, r)
 			return
 		}

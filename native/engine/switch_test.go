@@ -21,7 +21,7 @@ import (
 func signInControl(t *testing.T, relay *tailcfg.DERPMap) (*testcontrol.Server, string) {
 	t.Helper()
 	ctl := &testcontrol.Server{RequireAuth: true, DERPMap: relay, Logf: logger.Discard}
-	ctl.HTTPTestServer = httptest.NewUnstartedServer(ctl)
+	ctl.HTTPTestServer = httptest.NewUnstartedServer(onlyControl(ctl))
 	ctl.HTTPTestServer.Start()
 	t.Cleanup(ctl.HTTPTestServer.Close)
 	return ctl, ctl.HTTPTestServer.URL
@@ -173,8 +173,8 @@ func TestARenamedCoordinatorWhoseOldAddressIsGoneKeepsTheDevice(t *testing.T) {
 		t.Run(map[bool]string{false: "recorded", true: "saved by an older version"}[legacy], func(t *testing.T) {
 			relay := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
 			ctl := &testcontrol.Server{DERPMap: relay, Logf: logger.Discard}
-			before := httptest.NewServer(ctl)
-			after := httptest.NewServer(ctl)
+			before := httptest.NewServer(onlyControl(ctl))
+			after := httptest.NewServer(onlyControl(ctl))
 			t.Cleanup(after.Close)
 			state := &savedState{}
 

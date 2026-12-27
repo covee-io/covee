@@ -44,7 +44,7 @@ func probeNetwork(t *testing.T) {
 	}
 	control := &testcontrol.Server{DERPMap: derpMap, DNSConfig: &tailcfg.DNSConfig{Proxied: true, Routes: routes},
 		MagicDNSDomain: "covee.test", Logf: logger.Discard}
-	control.HTTPTestServer = httptest.NewServer(control)
+	control.HTTPTestServer = httptest.NewServer(onlyControl(control))
 	t.Cleanup(control.HTTPTestServer.Close)
 	settings := make(chan networkSettings, 1024)
 	for i := 0; i < 7; i++ {
