@@ -96,22 +96,7 @@ struct DeviceDetailView: View {
     }
 
     private var sheetBackground: some View {
-        ZStack(alignment: .top) {
-            Color.coveePaper.ignoresSafeArea()
-            if !opaque {
-                LinearGradient(
-                    colors: [
-                        Color.coveeAqua.opacity(scheme == .dark ? 0.24 : 0.22),
-                        Color.coveeBlue.opacity(scheme == .dark ? 0.16 : 0.10),
-                        .clear
-                    ],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-                .ignoresSafeArea()
-            }
-        }
-        .allowsHitTesting(false)
+        CoveeBackdrop(quiet: true)
     }
 
     private func details(_ peer: PeerStatus) -> some View {

@@ -17,9 +17,10 @@ struct CoveeApp: App {
         // One window: opening Covee again brings it forward.
         Window("Covee", id: "main") {
             ClientRootView(controller: controller, navigation: navigation)
-                .frame(minWidth: 760, minHeight: 600)
+                .frame(minWidth: 880, minHeight: 620)
         }
-        .defaultSize(width: 900, height: 680)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1140, height: 740)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { AppUpdater.shared.check() }

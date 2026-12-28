@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7 (2026-12-27)
+
+- **Full-bleed smoked-glass redesign for Mac and iPhone**: the atmospheric backdrop now fills the entire Mac window (with a hidden title bar, floating smoked-glass left icon rail, and live top status bar) and iPhone screen (with a floating smoked-glass bottom tab bar).
+- **Selectable atmospheric backdrops**: switch between **Sunset Dusk**, **Covee Bay**, and **Alpine Dawn** from the top-right palette button or Settings, with translucent smoked-glass cards and luminous 1pt hairline borders that let the horizon glow through.
+- **Studio hardware artwork & live Mac telemetry column**: each Connections card shows a studio-lit transparent hardware cutout (MacBook Pro, Mac Studio, Mac mini, iMac, server tower, iPhone, iPad), top-left `Direct` / `Relayed` / `This Mac` status, and a clean 3-line footer. On Mac, a frosted right-hand Covee network panel shows live peer status, quick refresh, one-click admin console access, and stacked Remote control and Exit node shortcuts.
+
 ## 0.2.6 (2026-12-27)
 
 - **Redesigned Devices gallery on Mac, iPhone and iPad**: devices appear as frosted glass tiles with tailored hardware illustrations, live status dots, role badges (exit nodes, subnet routes, relayed connections and network SSH), a Grid/List toggle, sorting (online first or by name), search and network filters, and one-tap quick actions from each tile's menu.
